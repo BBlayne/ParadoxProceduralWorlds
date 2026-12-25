@@ -64,6 +64,13 @@ namespace ProceduralWorldGen.Simulation
         public float ElevationNoiseAmplitude;
         public float PlateCohesionBias;
 
+        /// <summary>Global moisture / precipitation multiplier (0 = hyper-arid, 1 = lush wet world).</summary>
+        public float RainfallIntensity;
+        /// <summary>Strength of fluvial stream-power valley carving &amp; alluvial deposition (0..1).</summary>
+        public float FluvialErosionStrength;
+        /// <summary>Strength of Pleistocene glacial ice sheets, fjord carving, and glacial lakes (0..1).</summary>
+        public float GlaciationIntensity;
+
         public static WorldGenerationConfig FromPreset(
             WorldPreset preset,
             int seed = 42,
@@ -95,7 +102,10 @@ namespace ProceduralWorldGen.Simulation
                 AncientOrogenyEpochs = 2,
                 NumHotspots = 8,
                 ElevationNoiseAmplitude = 0.22f,
-                PlateCohesionBias = 0.45f
+                PlateCohesionBias = 0.45f,
+                RainfallIntensity = 0.68f,
+                FluvialErosionStrength = 0.60f,
+                GlaciationIntensity = 0.62f
             };
 
             switch (preset)

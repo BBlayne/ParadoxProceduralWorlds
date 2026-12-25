@@ -44,9 +44,9 @@ namespace ProceduralWorldGen.DualMesh.Tests
             Assert.That((double)maxPlate / Math.Max(1, minPlate), Is.GreaterThan(3.5),
                 $"Expected strong Earth-like plate size hierarchy, got max={maxPlate}, min={minPlate}.");
 
-            // Exact sea-level calibration hits target LandToWaterRatio closely
+            // Exact sea-level calibration hits target LandToWaterRatio closely (glacial fjords may shave ~1-2% along high-lat coasts)
             float actualLand = data.ComputeActualLandFraction();
-            Assert.That(actualLand, Is.EqualTo(config.LandToWaterRatio).Within(0.025f));
+            Assert.That(actualLand, Is.EqualTo(config.LandToWaterRatio).Within(0.045f));
 
             // Emergent islands (shelf islands, volcanic island arcs, rifted microcontinents, hotspots) must appear naturally
             Assert.That(data.NumMajorIslands + data.NumSmallIslands, Is.GreaterThan(5),
@@ -90,7 +90,7 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 Assert.That(mixedCrustPlates, Is.GreaterThan(0), $"Expected plates spanning both continental and oceanic cells in {preset}.");
 
                 float actualLand = data.ComputeActualLandFraction();
-                Assert.That(actualLand, Is.EqualTo(config.LandToWaterRatio).Within(0.03f));
+                Assert.That(actualLand, Is.EqualTo(config.LandToWaterRatio).Within(0.045f));
 
                 int ancientCells = 0;
                 int hotspotCells = 0;
@@ -177,6 +177,63 @@ namespace ProceduralWorldGen.DualMesh.Tests
             Assert.That(a.CellAncientOrogeny, Is.EqualTo(b.CellAncientOrogeny));
             Assert.That(a.CellHotspotIntensity, Is.EqualTo(b.CellHotspotIntensity));
             Assert.That(a.EdgePlateBoundary, Is.EqualTo(b.EdgePlateBoundary));
+            Assert.That(a.CellRainfall, Is.EqualTo(b.CellRainfall));
+            Assert.That(a.CellPaleoIce, Is.EqualTo(b.CellPaleoIce));
+            Assert.That(a.EdgeRiverFlux, Is.EqualTo(b.EdgeRiverFlux));
+            Assert.That(a.CellBiomeId, Is.EqualTo(b.CellBiomeId));
+        }
+
+        [Test]
+        public void ClimateHydrologyGlaciationAndSubductionBarbs_ProduceEmergentGeography()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            // 1. Subduction edges & overriding-plate barb targets exist
+            int subductionEdges = 0;
+            int validBarbs = 0;
+            for (int e = 0; e < data.NumEdges; e++)
+            {
+                PlateBoundaryType bt = data.EdgePlateBoundary[e];
+                if (bt == PlateBoundaryType.ConvergentSubduction || bt == PlateBoundaryType.ConvergentOceanicArc)
+                {
+                    subductionEdges++;
+                    if (data.EdgeOverridingCell[e] >= 0) validBarbs++;
+                }
+            }
+            Assert.That(subductionEdges, Is.GreaterThan(20), "Expected clearly classified subduction zones.");
+            Assert.That(validBarbs, Is.EqualTo(subductionEdges), "Every subduction edge must identify its overriding plate cell.");
+
+            // 2. Orographic rainfall has clear arid-to-humid contrast on land
+            float minRain = 1f, maxRain = 0f;
+            int paleoIceCells = 0, modernIceCells = 0, erodedCells = 0;
+            var biomeMask = new bool[16];
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                if (!data.CellIsLand[c]) continue;
+                float r = data.CellRainfall[c];
+                if (r < minRain) minRain = r;
+                if (r > maxRain) maxRain = r;
+                if (data.CellPaleoIce[c] > 0.25f) paleoIceCells++;
+                if (data.CellModernIce[c] > 0.35f) modernIceCells++;
+                if (Math.Abs(data.CellErosionDelta[c]) > 0.005f) erodedCells++;
+                biomeMask[data.CellBiomeId[c]] = true;
+            }
+            int distinctLandBiomes = 0;
+            for (int i = 1; i < biomeMask.Length; i++) if (biomeMask[i]) distinctLandBiomes++;
+
+            Assert.That(maxRain - minRain, Is.GreaterThan(0.55f), "Expected strong rain-shadow vs humid rainfall contrast.");
+            Assert.That(paleoIceCells, Is.GreaterThan(100), "Expected Pleistocene glaciation extent.");
+            Assert.That(modernIceCells, Is.GreaterThan(20), "Expected polar/alpine permanent ice caps.");
+            Assert.That(erodedCells, Is.GreaterThan(100), "Expected fluvial erosion & glacial sculpting deltas.");
+            Assert.That(data.NumRiverEdges, Is.GreaterThan(40), "Expected Voronoi-edge river network.");
+            Assert.That(data.NumWatersheds, Is.GreaterThan(10), "Expected multiple drainage watersheds.");
+            Assert.That(distinctLandBiomes, Is.GreaterThanOrEqualTo(6), "Expected diverse emergent biomes.");
+
+            TestContext.WriteLine(
+                $"[Hydro/Climate/Glac 10k] SubductionEdges={subductionEdges}, Rain=[{minRain:F2}..{maxRain:F2}], " +
+                $"Rivers={data.NumRiverEdges} edges (maxFlux={data.MaxRiverFlux:F1}), Lakes={data.NumLakes}, " +
+                $"Watersheds={data.NumWatersheds}, PaleoIce={paleoIceCells}, ModernIce={modernIceCells}, Biomes={distinctLandBiomes}");
         }
 
         [Test]
@@ -193,7 +250,8 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 Assert.That(data.Mesh.NumCells - data.Mesh.NumEdges + data.Mesh.NumTriangles, Is.EqualTo(0));
                 TestContext.WriteLine(
                     $"[Full World EarthLike] {data.NumCells,6} cells | {data.NumPlates,2} plates | " +
-                    $"Land={data.ComputeActualLandFraction() * 100f:F1}% | Cont={data.NumContinents}, MajIsl={data.NumMajorIslands}, Isl={data.NumSmallIslands} | Total: {sw.ElapsedMilliseconds,4} ms");
+                    $"Land={data.ComputeActualLandFraction() * 100f:F1}% | Cont={data.NumContinents}, MajIsl={data.NumMajorIslands}, " +
+                    $"Rivers={data.NumRiverEdges}, Lakes={data.NumLakes} | Total: {sw.ElapsedMilliseconds,4} ms");
             }
         }
     }

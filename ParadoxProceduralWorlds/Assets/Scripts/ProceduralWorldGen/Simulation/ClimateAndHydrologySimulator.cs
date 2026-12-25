@@ -1,0 +1,1008 @@
+using System;
+using System.Collections.Generic;
+using ProceduralWorldGen.DualMesh;
+
+namespace ProceduralWorldGen.Simulation
+{
+    /// <summary>
+    /// Deterministic, engine-agnostic climate, orographic rainfall, paleoclimate glaciation,
+    /// stream-power fluvial erosion, Priority-Flood hydrology (Voronoi-edge rivers &amp; lakes),
+    /// and emergent biome simulator operating directly on <see cref="DualMesh"/>.
+    /// </summary>
+    public static class ClimateAndHydrologySimulator
+    {
+        #region Stage 4: Prevailing Planetary Winds & Orographic Rainfall
+
+        /// <summary>
+        /// Computes 3-cell planetary wind belts (Trades, Westerlies, Polar Easterlies) and advects
+        /// oceanic moisture across the dual mesh with orographic mountain lift and leeward rain shadows.
+        /// </summary>
+        public static void RunClimateAndRainfall(WorldMapData data)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            double halfW = mesh.WorldWidth * 0.5;
+            Span<int> neighbors = stackalloc int[64];
+
+            // 1. Latitude & altitude-adjusted base temperature + smooth 3-cell prevailing wind field
+            for (int c = 0; c < numCells; c++)
+            {
+                float lat = (float)((mesh.CellSites[c].Y / mesh.WorldHeight) * 2.0 - 1.0);
+                data.CellLatitude[c] = lat;
+                float absLat = Math.Abs(lat);
+                float signLat = lat >= 0f ? 1f : -1f;
+
+                float latTemp = 1.0f - absLat;
+                float altCooling = data.CellIsLand[c] ? Math.Max(0f, data.CellElevation[c]) * 0.48f : 0f;
+                data.CellTemperature[c] = Clamp01(latTemp - altCooling);
+
+                // Smooth planetary zonal wind:
+                // 0..30 deg (Trades): blow West (-X), equatorward
+                // 30..60 deg (Westerlies): blow East (+X), poleward
+                // 60..90 deg (Polar Easterlies): blow West (-X), equatorward
+                double zonal = -Math.Cos(absLat * 3.0 * Math.PI);
+                double meridional = -signLat * Math.Sin(absLat * 3.0 * Math.PI) * 0.34;
+                double wLen = Math.Sqrt(zonal * zonal + meridional * meridional);
+                if (wLen < 1e-4)
+                {
+                    data.CellWindX[c] = -1f;
+                    data.CellWindY[c] = 0f;
+                }
+                else
+                {
+                    data.CellWindX[c] = (float)(zonal / wLen);
+                    data.CellWindY[c] = (float)(meridional / wLen);
+                }
+            }
+
+            // 2. Iterative upwind atmospheric vapor advection + orographic precipitation
+            var vapor = new float[numCells];
+            var vaporNext = new float[numCells];
+            var precipAccum = new float[numCells];
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c])
+                {
+                    // Warm tropical oceans evaporate far more moisture than frigid polar oceans
+                    vapor[c] = 0.36f + 0.64f * data.CellTemperature[c];
+                }
+                else
+                {
+                    vapor[c] = 0.14f;
+                }
+            }
+
+            int sweepCount = Math.Max(22, Math.Min(38, (int)Math.Round(Math.Sqrt(numCells / 2000.0) * 6.5)));
+            float rainScale = 0.35f + Clamp01(data.Config.RainfallIntensity) * 1.15f;
+
+            for (int iter = 0; iter < sweepCount; iter++)
+            {
+                for (int c = 0; c < numCells; c++)
+                {
+                    Point2D pt = mesh.CellSites[c];
+                    float wx = data.CellWindX[c];
+                    float wy = data.CellWindY[c];
+
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+
+                    float upwindVaporSum = 0f;
+                    float upwindElevSum = 0f;
+                    float upwindWeight = 0f;
+                    float diffVaporSum = 0f;
+
+                    for (int i = 0; i < limit; i++)
+                    {
+                        int nb = neighbors[i];
+                        Point2D nPt = mesh.CellSites[nb];
+                        double dx = pt.X - nPt.X; // vector FROM neighbor TO current cell
+                        if (mesh.IsCylindrical)
+                        {
+                            if (dx > halfW) dx -= mesh.WorldWidth;
+                            else if (dx < -halfW) dx += mesh.WorldWidth;
+                        }
+                        double dy = pt.Y - nPt.Y;
+                        double len = Math.Sqrt(dx * dx + dy * dy);
+                        if (len < 1e-6) continue;
+
+                        float align = (float)((dx * wx + dy * wy) / len);
+                        diffVaporSum += vapor[nb];
+
+                        if (align > 0.05f)
+                        {
+                            float w = align * align;
+                            upwindVaporSum += vapor[nb] * w;
+                            upwindElevSum += Math.Max(0f, data.CellElevation[nb]) * w;
+                            upwindWeight += w;
+                        }
+                    }
+
+                    float avgNbVapor = limit > 0 ? diffVaporSum / limit : vapor[c];
+                    float incoming = upwindWeight > 1e-4f
+                        ? (upwindVaporSum / upwindWeight) * 0.86f + avgNbVapor * 0.14f
+                        : avgNbVapor;
+
+                    if (!data.CellIsLand[c])
+                    {
+                        float oceanEvap = 0.36f + 0.64f * data.CellTemperature[c];
+                        vaporNext[c] = incoming * 0.45f + oceanEvap * 0.55f;
+                        precipAccum[c] += incoming * 0.035f;
+                    }
+                    else
+                    {
+                        float absLat = Math.Abs(data.CellLatitude[c]);
+                        float curElev = Math.Max(0f, data.CellElevation[c]);
+                        float prevElev = upwindWeight > 1e-4f ? (upwindElevSum / upwindWeight) : curElev;
+                        float uphill = Math.Max(0f, curElev - prevElev);
+
+                        // Equatorial ITCZ convective belt + mid-latitude storm tracks + subtropical high-pressure dry belt (~28 deg)
+                        float itcz = (float)Math.Exp(-Math.Pow(absLat / 0.17, 2.0));
+                        float stormTrack = (float)Math.Exp(-Math.Pow((absLat - 0.54) / 0.16, 2.0));
+                        float subtropDry = (float)Math.Exp(-Math.Pow((absLat - 0.30) / 0.11, 2.0));
+
+                        float convectiveRate = 0.032f + 0.068f * itcz + 0.036f * stormTrack - 0.020f * subtropDry;
+                        convectiveRate = Math.Max(0.010f, convectiveRate);
+
+                        // Strong orographic condensation on windward mountain slopes -> depletes moisture behind ridge (rain shadow!)
+                        float orographicRate = Math.Min(0.68f, uphill * 5.8f + Math.Max(0f, curElev - 0.35f) * 0.14f);
+                        float totalRate = Math.Min(0.78f, convectiveRate + orographicRate);
+
+                        float rainout = incoming * totalRate;
+                        precipAccum[c] += rainout;
+
+                        // Leeward air retains only the moisture not wrung out over the ridge
+                        vaporNext[c] = Math.Max(0.01f, incoming - rainout * 0.94f);
+                    }
+                }
+
+                // Swap buffers
+                float[] tmp = vapor;
+                vapor = vaporNext;
+                vaporNext = tmp;
+            }
+
+            // Normalize land rainfall smoothly to [0..1] using 94th percentile so extremes don't crush contrast
+            var landPrecip = new List<float>(numCells / 2);
+            for (int c = 0; c < numCells; c++)
+            {
+                if (data.CellIsLand[c])
+                    landPrecip.Add(precipAccum[c]);
+            }
+
+            float normPeak = 1.0f;
+            if (landPrecip.Count > 16)
+            {
+                landPrecip.Sort();
+                normPeak = Math.Max(1e-4f, landPrecip[(int)(landPrecip.Count * 0.94f)]);
+            }
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c])
+                {
+                    data.CellRainfall[c] = Clamp01(0.45f + 0.45f * data.CellTemperature[c]);
+                    data.CellMoisture[c] = 1.0f;
+                }
+                else
+                {
+                    float raw = (precipAccum[c] / normPeak) * rainScale;
+                    // Gentle power curve preserves subtle arid vs semi-arid vs humid gradients
+                    float rf = Clamp01((float)Math.Pow(Math.Max(0f, raw), 0.78));
+                    data.CellRainfall[c] = rf;
+                    data.CellMoisture[c] = rf;
+                }
+            }
+        }
+
+        #endregion
+
+        #region Stage 5: Paleoclimate Glaciation (Fjords & Scour) + Fluvial Stream-Power Erosion
+
+        /// <summary>
+        /// Simulates Last Glacial Maximum ice sheets (carving high-latitude fjords and glacial scour basins),
+        /// present-day permanent ice/alpine glaciers, and iterative stream-power fluvial erosion + alluvial deposition.
+        /// </summary>
+        public static void RunGlaciationAndErosion(WorldMapData data)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+
+            var initialElev = new float[numCells];
+            Array.Copy(data.CellElevation, initialElev, numCells);
+
+            // 1. Paleoclimate Glaciation (LGM ice sheets + alpine glaciers -> fjords & glacial lake scours)
+            SimulateGlaciationAndFjords(data);
+
+            // 2. Iterative Fluvial Stream-Power Erosion & Alluvial Deposition
+            SimulateFluvialErosion(data);
+
+            // 3. Record net erosion/deposition delta and re-sync coastlines, landmasses, temperatures, & triangle elevations
+            for (int c = 0; c < numCells; c++)
+            {
+                data.CellErosionDelta[c] = data.CellElevation[c] - initialElev[c];
+            }
+
+            TectonicLandmassGenerator.RefreshLandmassesCoastlinesAndClimate(data);
+        }
+
+        private static void SimulateGlaciationAndFjords(WorldMapData data)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            float glacStrength = Clamp01(data.Config.GlaciationIntensity);
+            Span<int> neighbors = stackalloc int[64];
+
+            // Present-day permanent ice caps & alpine snowcaps
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c])
+                {
+                    data.CellModernIce[c] = 0f;
+                    data.CellPaleoIce[c] = 0f;
+                    continue;
+                }
+
+                float t = data.CellTemperature[c];
+                float r = data.CellRainfall[c];
+                float e = data.CellElevation[c];
+
+                // Modern ice forms in frigid polar caps or very high snowy alpine peaks
+                float polarIce = t < 0.14f ? Clamp01((0.14f - t) / 0.14f) * Clamp01(r * 2.5f + 0.25f) : 0f;
+                float alpineIce = (e > 0.72f && t < 0.28f) ? Clamp01((e - 0.72f) / 0.25f) * Clamp01((0.28f - t) / 0.24f) : 0f;
+                data.CellModernIce[c] = Math.Max(polarIce, alpineIce);
+            }
+
+            if (glacStrength < 0.02f)
+                return;
+
+            // Last Glacial Maximum (LGM) ice-sheet accumulation: colder climate expands ice sheets to ~48-55 deg latitude + mountain ranges
+            var ice = new float[numCells];
+            var iceNext = new float[numCells];
+            float lgmCoolShift = 0.12f + 0.19f * glacStrength;
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c]) continue;
+                float lgmTemp = data.CellTemperature[c] - lgmCoolShift;
+                if (lgmTemp < 0.24f && data.CellRainfall[c] > 0.10f)
+                {
+                    float coldFactor = Clamp01((0.24f - lgmTemp) / 0.26f);
+                    float snowSupply = Clamp01((data.CellRainfall[c] - 0.08f) / 0.55f);
+                    ice[c] = coldFactor * (0.45f + 0.55f * snowSupply) * glacStrength;
+                }
+            }
+
+            // Downhill viscous glacier flow (10 passes): ice sheets flow from highland domes down valleys to the sea
+            int flowPasses = Math.Max(8, Math.Min(16, (int)Math.Round(Math.Sqrt(numCells / 3000.0) * 3.0)));
+            for (int pass = 0; pass < flowPasses; pass++)
+            {
+                Array.Copy(ice, iceNext, numCells);
+
+                for (int c = 0; c < numCells; c++)
+                {
+                    float myIce = ice[c];
+                    if (myIce < 0.04f) continue;
+
+                    float mySurf = data.CellElevation[c] + myIce * 0.25f;
+                    int bestNb = -1;
+                    float bestDrop = 0f;
+
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        int nb = neighbors[i];
+                        float nbSurf = data.CellElevation[nb] + ice[nb] * 0.25f;
+                        float drop = mySurf - nbSurf;
+                        if (drop > bestDrop)
+                        {
+                            bestDrop = drop;
+                            bestNb = nb;
+                        }
+                    }
+
+                    if (bestNb >= 0 && bestDrop > 0.005f)
+                    {
+                        float transfer = myIce * Math.Min(0.32f, bestDrop * 1.4f);
+                        if (data.CellIsLand[bestNb])
+                        {
+                            iceNext[bestNb] = Math.Min(1.0f, iceNext[bestNb] + transfer * 0.78f);
+                            iceNext[c] = Math.Max(0f, iceNext[c] - transfer * 0.22f);
+                        }
+                        else
+                        {
+                            // Tidewater calving glacier reaches sea -> record tongue on ice sheet edge
+                            iceNext[bestNb] = Math.Max(iceNext[bestNb], myIce * 0.45f);
+                        }
+                    }
+                }
+
+                float[] tmp = ice;
+                ice = iceNext;
+                iceNext = tmp;
+            }
+
+            // Apply glacial U-valley scouring, fjord carving along glaciated coasts, & inland glacial scour hollows
+            int fjordSeed = data.Config.Seed + 31337;
+            for (int c = 0; c < numCells; c++)
+            {
+                float g = Clamp01(ice[c]);
+                data.CellPaleoIce[c] = g;
+                if (!data.CellIsLand[c] || g < 0.12f) continue;
+
+                Point2D pt = mesh.CellSites[c];
+                // Fine elongated channel modulation creates narrow branching fjords instead of eating the whole coast uniformly
+                float fjordChannel = (float)TectonicLandmassGenerator.PeriodicValueNoise2D(
+                    (pt.X / mesh.WorldWidth) * 52.0,
+                    (pt.Y / mesh.WorldHeight) * 28.0,
+                    52,
+                    fjordSeed);
+
+                int coastDist = data.CellCoastDistance[c];
+                float elev = data.CellElevation[c];
+
+                // 1. Coastal Fjord Carving (Norway / Patagonia / Scotland / Alaska):
+                // Tidewater glaciers carve steep coastal incisions below sea level
+                if (coastDist >= 1 && coastDist <= 4 && elev < 0.32f && g > 0.24f && fjordChannel > 0.58f)
+                {
+                    float channelFactor = (fjordChannel - 0.58f) / 0.42f;
+                    float scour = g * glacStrength * channelFactor * 0.26f;
+                    float newElev = elev - scour;
+
+                    if (newElev <= 0.0f && coastDist <= 3)
+                    {
+                        // Carved below sea level -> genuine marine fjord!
+                        data.CellIsLand[c] = false;
+                        data.CellElevation[c] = Math.Max(-0.14f, Math.Min(-0.015f, newElev - 0.015f));
+                        continue;
+                    }
+                    else
+                    {
+                        data.CellElevation[c] = Math.Max(0.01f, newElev);
+                    }
+                }
+                else if (elev > 0.30f && g > 0.22f)
+                {
+                    // 2. Alpine Glacial Cirque & U-Valley Carving (sharper alpine ridges / gentler valley floors)
+                    float alpineScour = g * glacStrength * 0.045f * (fjordChannel > 0.50f ? 1.4f : 0.35f);
+                    data.CellElevation[c] = Math.Max(0.02f, elev - alpineScour);
+                }
+                else if (coastDist > 4 && g > 0.16f && g < 0.72f && elev > 0.04f && elev < 0.34f && fjordChannel > 0.64f)
+                {
+                    // 3. Receding Ice-Margin Glacial Scour Hollows -> Great Lakes / Finnish / Canadian Shield lakes!
+                    float basinScour = g * glacStrength * ((fjordChannel - 0.64f) / 0.36f) * 0.075f;
+                    data.CellElevation[c] = Math.Max(0.015f, elev - basinScour);
+                }
+            }
+        }
+
+        private static void SimulateFluvialErosion(WorldMapData data)
+        {
+            float strength = Clamp01(data.Config.FluvialErosionStrength);
+            if (strength < 0.02f) return;
+
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            double avgSpacing = Math.Sqrt((mesh.WorldWidth * mesh.WorldHeight) / Math.Max(1, numCells));
+            Span<int> neighbors = stackalloc int[64];
+
+            var filledElev = new float[numCells];
+            var downstream = new int[numCells];
+            var order = new int[numCells];
+            var flux = new float[numCells];
+            var nextElev = new float[numCells];
+
+            const int iterations = 3;
+            float streamPowerK = 0.022f * strength;
+            float depositK = 0.008f * strength;
+            float talusDiffK = 0.10f * strength;
+
+            for (int iter = 0; iter < iterations; iter++)
+            {
+                int landCount = RunCellPriorityFlood(mesh, data.CellIsLand, data.CellElevation, filledElev, downstream, order);
+                if (landCount == 0) break;
+
+                // Accumulate upstream rainfall discharge in reverse topological order (highest -> sea)
+                for (int c = 0; c < numCells; c++)
+                    flux[c] = data.CellIsLand[c] ? (0.15f + data.CellRainfall[c] * 1.85f) : 0f;
+
+                float maxFlux = 1f;
+                for (int i = landCount - 1; i >= 0; i--)
+                {
+                    int c = order[i];
+                    if (flux[c] > maxFlux) maxFlux = flux[c];
+                    int ds = downstream[c];
+                    if (ds >= 0 && data.CellIsLand[ds])
+                    {
+                        flux[ds] += flux[c];
+                    }
+                }
+
+                float invSqrtMaxFlux = 1.0f / (float)Math.Sqrt(Math.Max(1.0f, maxFlux));
+                Array.Copy(data.CellElevation, nextElev, numCells);
+
+                // Stream power incision on upland valleys + alluvial deposition on flat floodplains
+                for (int i = 0; i < landCount; i++)
+                {
+                    int c = order[i];
+                    int ds = downstream[c];
+                    if (ds < 0) continue;
+
+                    float elevC = data.CellElevation[c];
+                    float elevDs = data.CellIsLand[ds] ? data.CellElevation[ds] : 0f;
+                    float drop = elevC - elevDs;
+                    float qNorm = (float)Math.Sqrt(flux[c]) * invSqrtMaxFlux;
+
+                    if (drop > 0.004f)
+                    {
+                        // Stream Power Law: E = K * Q^0.5 * S (wet mountains carve deep dendritic valleys!)
+                        float rainFactor = 0.45f + 0.85f * data.CellRainfall[c];
+                        float erode = streamPowerK * rainFactor * qNorm * (drop * 6.0f);
+                        erode = Math.Min(erode, drop * 0.42f); // Never invert slope below downstream cell
+                        nextElev[c] = Math.Max(0.01f, elevC - erode);
+                    }
+                    else if (elevC < 0.22f && qNorm > 0.08f)
+                    {
+                        // Alluvial fan / coastal delta deposition where big rivers flatten out
+                        float dep = Math.Min(0.012f, depositK * qNorm);
+                        nextElev[c] = Math.Min(0.24f, elevC + dep);
+                    }
+                }
+
+                // Gentle thermal talus creep (widens carved river gorges into believable valley slopes)
+                for (int i = 0; i < landCount; i++)
+                {
+                    int c = order[i];
+                    float eC = nextElev[c];
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+                    float sumNb = 0f;
+                    int landNb = 0;
+                    for (int k = 0; k < limit; k++)
+                    {
+                        int nb = neighbors[k];
+                        if (!data.CellIsLand[nb]) continue;
+                        sumNb += nextElev[nb];
+                        landNb++;
+                    }
+                    if (landNb > 0)
+                    {
+                        float avgNb = sumNb / landNb;
+                        // Smooth valley flanks slightly without erasing mountain peaks
+                        float diff = avgNb - eC;
+                        data.CellElevation[c] = Math.Max(0.01f, Math.Min(1.0f, eC + diff * talusDiffK));
+                    }
+                    else
+                    {
+                        data.CellElevation[c] = eC;
+                    }
+                }
+            }
+
+            // Re-normalize peak land elevation cleanly into [0.01..1.0] if erosion lowered the highest summits
+            float maxLand = 0.01f;
+            for (int c = 0; c < numCells; c++)
+            {
+                if (data.CellIsLand[c] && data.CellElevation[c] > maxLand)
+                    maxLand = data.CellElevation[c];
+            }
+            if (maxLand > 0.20f && maxLand < 0.92f)
+            {
+                float rescale = 0.96f / maxLand;
+                for (int c = 0; c < numCells; c++)
+                {
+                    if (data.CellIsLand[c])
+                        data.CellElevation[c] = Math.Min(1.0f, data.CellElevation[c] * rescale);
+                }
+            }
+        }
+
+        #endregion
+
+        #region Stage 6: Final Hydrology (Lakes, Voronoi-Edge Rivers, Watersheds) & Emergent Biomes
+
+        /// <summary>
+        /// Routes final watersheds, detects endorheic &amp; glacial lakes, solves Paradox-compatible
+        /// Voronoi-edge rivers (<see cref="WorldMapData.EdgeRiverFlux"/>), enriches riparian moisture,
+        /// and classifies every cell into an emergent <see cref="BiomeType"/>.
+        /// </summary>
+        public static void RunHydrologyAndBiomes(WorldMapData data)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            int numEdges = mesh.NumEdges;
+            int numTris = mesh.NumTriangles;
+            Span<int> neighbors = stackalloc int[64];
+
+            // Reset hydrology arrays
+            Array.Clear(data.CellIsLake, 0, numCells);
+            Array.Clear(data.CellRiverFlux, 0, numCells);
+            Array.Clear(data.CellWatershedId, 0, numCells);
+            Array.Clear(data.EdgeRiverFlux, 0, numEdges);
+            for (int c = 0; c < numCells; c++) data.CellFlowDownstream[c] = -1;
+
+            // 1. Final Cell-Level Priority-Flood for Lakes & Watersheds
+            var filledElev = new float[numCells];
+            var downstream = new int[numCells];
+            var order = new int[numCells];
+            int landCount = RunCellPriorityFlood(mesh, data.CellIsLand, data.CellElevation, filledElev, downstream, order);
+
+            // Accumulate cell-level discharge
+            for (int c = 0; c < numCells; c++)
+                data.CellRiverFlux[c] = data.CellIsLand[c] ? (0.12f + data.CellRainfall[c] * 1.88f) : 0f;
+
+            for (int i = landCount - 1; i >= 0; i--)
+            {
+                int c = order[i];
+                int ds = downstream[c];
+                data.CellFlowDownstream[c] = ds;
+                if (ds >= 0 && data.CellIsLand[ds])
+                    data.CellRiverFlux[ds] += data.CellRiverFlux[c];
+            }
+
+            // Detect genuine basins (rift valleys, glacial scours, interior depressions) as Freshwater/Endorheic Lakes
+            var depressionDepth = new float[numCells];
+            var candidateLakes = new List<int>(numCells / 32);
+            for (int i = 0; i < landCount; i++)
+            {
+                int c = order[i];
+                float depth = filledElev[c] - data.CellElevation[c];
+                depressionDepth[c] = depth;
+                // Only fill meaningful hollows with water supply (glacial basins, rifts, or fed endorheic depressions)
+                float minDepth = data.CellPaleoIce[c] > 0.20f ? 0.014f : 0.022f;
+                if (depth >= minDepth && (data.CellRainfall[c] > 0.14f || data.CellRiverFlux[c] > 6.0f))
+                {
+                    candidateLakes.Add(c);
+                }
+            }
+
+            // Cap lake cells to at most ~2.2% of land (prioritizing deepest glacial/rift basins) so lakes look natural
+            int maxLakeCells = Math.Max(4, (int)(landCount * 0.022f));
+            if (candidateLakes.Count > maxLakeCells)
+            {
+                candidateLakes.Sort((a, b) => depressionDepth[b].CompareTo(depressionDepth[a]));
+                candidateLakes.RemoveRange(maxLakeCells, candidateLakes.Count - maxLakeCells);
+            }
+
+            for (int i = 0; i < candidateLakes.Count; i++)
+            {
+                int c = candidateLakes[i];
+                // Keep immediate coastal beach cells land so lakes stay inland behind a shoreline
+                if (data.CellCoastDistance[c] <= 1) continue;
+                data.CellIsLake[c] = true;
+            }
+
+            // Count distinct connected lakes
+            int lakeCount = 0;
+            var lakeVisited = new bool[numCells];
+            var q = new Queue<int>(256);
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLake[c] || lakeVisited[c]) continue;
+                lakeCount++;
+                lakeVisited[c] = true;
+                q.Enqueue(c);
+                while (q.Count > 0)
+                {
+                    int cur = q.Dequeue();
+                    int nCount = mesh.GetCellNeighbors(cur, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+                    for (int k = 0; k < limit; k++)
+                    {
+                        int nb = neighbors[k];
+                        if (data.CellIsLake[nb] && !lakeVisited[nb])
+                        {
+                            lakeVisited[nb] = true;
+                            q.Enqueue(nb);
+                        }
+                    }
+                }
+            }
+            data.NumLakes = lakeCount;
+
+            // Assign Watershed IDs (each coastal outlet starts a basin propagated upstream)
+            int nextWatershed = 1;
+            for (int i = 0; i < landCount; i++)
+            {
+                int c = order[i];
+                int ds = data.CellFlowDownstream[c];
+                if (ds < 0 || !data.CellIsLand[ds])
+                {
+                    data.CellWatershedId[c] = nextWatershed++;
+                }
+                else
+                {
+                    int parentWs = data.CellWatershedId[ds];
+                    data.CellWatershedId[c] = parentWs > 0 ? parentWs : nextWatershed++;
+                }
+            }
+            data.NumWatersheds = nextWatershed - 1;
+
+            // 2. Voronoi-Edge Rivers via Priority-Flood on Dual Triangle Vertices!
+            // Rivers flow directly along Voronoi cell boundaries (Paradox grand-strategy native style!)
+            BuildVoronoiEdgeRivers(data);
+
+            // 3. Riparian Moisture Boost near major rivers & lakes (creates Nile-like fertile corridors!)
+            var riparianBoost = new float[numCells];
+            float riverBoostScale = data.MaxRiverFlux > 1f ? 1.0f / (float)Math.Sqrt(data.MaxRiverFlux) : 0f;
+
+            for (int e = 0; e < numEdges; e++)
+            {
+                float rf = data.EdgeRiverFlux[e];
+                if (rf <= 0f) continue;
+                mesh.GetEdgeCells(e, out int cA, out int cB);
+                float boost = Math.Min(0.38f, (float)Math.Sqrt(rf) * riverBoostScale * 0.55f);
+                if (boost > riparianBoost[cA]) riparianBoost[cA] = boost;
+                if (boost > riparianBoost[cB]) riparianBoost[cB] = boost;
+            }
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (data.CellIsLake[c])
+                {
+                    riparianBoost[c] = 0.60f;
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+                    for (int k = 0; k < limit; k++)
+                    {
+                        if (0.30f > riparianBoost[neighbors[k]])
+                            riparianBoost[neighbors[k]] = 0.30f;
+                    }
+                }
+            }
+
+            // Diffuse riparian moisture 1 ring outward so river valleys stay green
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c]) continue;
+                float b = riparianBoost[c];
+                if (b < 0.05f)
+                {
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+                    for (int k = 0; k < limit; k++)
+                    {
+                        float nbB = riparianBoost[neighbors[k]] * 0.45f;
+                        if (nbB > b) b = nbB;
+                    }
+                }
+                data.CellMoisture[c] = Clamp01(data.CellRainfall[c] + b);
+            }
+
+            // 4. Emergent Whittaker-Inspired Biome Classification
+            ClassifyBiomes(data);
+        }
+
+        private static void BuildVoronoiEdgeRivers(WorldMapData data)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numTris = mesh.NumTriangles;
+            int numEdges = mesh.NumEdges;
+            if (numTris == 0) return;
+
+            // Identify ocean-touching Voronoi vertices (triangles with at least 1 ocean cell)
+            var triIsOcean = new bool[numTris];
+            var triElev = new float[numTris];
+            var triRain = new float[numTris];
+
+            for (int t = 0; t < numTris; t++)
+            {
+                int b = t * 3;
+                int c0 = mesh.Triangles[b];
+                int c1 = mesh.Triangles[b + 1];
+                int c2 = mesh.Triangles[b + 2];
+
+                bool land0 = data.CellIsLand[c0];
+                bool land1 = data.CellIsLand[c1];
+                bool land2 = data.CellIsLand[c2];
+
+                float eAvg = (data.CellElevation[c0] + data.CellElevation[c1] + data.CellElevation[c2]) / 3f;
+                data.TriangleElevation[t] = eAvg;
+                triElev[t] = eAvg;
+
+                if (!land0 || !land1 || !land2)
+                {
+                    triIsOcean[t] = true;
+                    triRain[t] = 0f;
+                }
+                else
+                {
+                    triIsOcean[t] = false;
+                    float lakeBonus = (data.CellIsLake[c0] || data.CellIsLake[c1] || data.CellIsLake[c2]) ? 0.55f : 0f;
+                    float avgRain = (data.CellRainfall[c0] + data.CellRainfall[c1] + data.CellRainfall[c2]) / 3f;
+                    // Snowmelt from modern glaciers feeds headwater rivers (Himalayas / Alps / Rockies!)
+                    float melt = (data.CellModernIce[c0] + data.CellModernIce[c1] + data.CellModernIce[c2]) * 0.12f;
+                    triRain[t] = Math.Max(0.02f, avgRain * 1.4f + lakeBonus + melt);
+                }
+            }
+
+            // Priority-Flood on the Voronoi vertex graph (degree <= 3 per triangle -> very fast!)
+            var visited = new bool[numTris];
+            var filled = new float[numTris];
+            var downTri = new int[numTris];
+            var downEdge = new int[numTris];
+            var order = new int[numTris];
+            int orderCount = 0;
+
+            for (int t = 0; t < numTris; t++)
+            {
+                downTri[t] = -1;
+                downEdge[t] = -1;
+            }
+
+            var heap = new MinFloatIntHeap(numTris);
+            for (int t = 0; t < numTris; t++)
+            {
+                if (!triIsOcean[t]) continue;
+                visited[t] = true;
+                filled[t] = Math.Min(0f, triElev[t]);
+                heap.Push(t, filled[t]);
+            }
+
+            while (heap.Count > 0)
+            {
+                heap.Pop(out int t, out float curElev);
+                if (!triIsOcean[t])
+                    order[orderCount++] = t;
+
+                int baseHe = t * 3;
+                for (int k = 0; k < 3; k++)
+                {
+                    int he = baseHe + k;
+                    int twin = mesh.HalfEdges[he];
+                    if (twin < 0) continue;
+
+                    int nbTri = twin / 3;
+                    if (visited[nbTri]) continue;
+                    visited[nbTri] = true;
+
+                    float nbElev = triElev[nbTri];
+                    float fElev = Math.Max(nbElev, curElev + 1e-5f);
+                    filled[nbTri] = fElev;
+                    downTri[nbTri] = t;
+                    downEdge[nbTri] = mesh.EdgeOfHalfEdge(he);
+                    heap.Push(nbTri, fElev);
+                }
+            }
+
+            // Accumulate Voronoi-vertex discharge in reverse Priority-Flood order (upstream -> mouth)
+            var triFlux = new float[numTris];
+            for (int i = 0; i < orderCount; i++)
+            {
+                int t = order[i];
+                triFlux[t] = triRain[t];
+            }
+
+            var rawEdgeFlux = new float[numEdges];
+            float maxFlux = 0f;
+            for (int i = orderCount - 1; i >= 0; i--)
+            {
+                int t = order[i];
+                float f = triFlux[t];
+                int dTri = downTri[t];
+                int dEdge = downEdge[t];
+                if (dEdge >= 0)
+                {
+                    rawEdgeFlux[dEdge] += f;
+                    if (rawEdgeFlux[dEdge] > maxFlux) maxFlux = rawEdgeFlux[dEdge];
+                }
+                if (dTri >= 0 && !triIsOcean[dTri])
+                {
+                    triFlux[dTri] += f;
+                }
+            }
+
+            // Scale river threshold cleanly with cell density so 10k, 50k, and 100k maps all have legible river networks
+            float densityScale = (float)Math.Sqrt(mesh.NumCells / 10000.0);
+            float rainDial = 0.45f + Clamp01(data.Config.RainfallIntensity) * 0.90f;
+            float riverThreshold = Math.Max(4.5f, (11.5f * densityScale) / rainDial);
+
+            int riverEdges = 0;
+            for (int e = 0; e < numEdges; e++)
+            {
+                float f = rawEdgeFlux[e];
+                if (f >= riverThreshold)
+                {
+                    data.EdgeRiverFlux[e] = f;
+                    riverEdges++;
+                }
+            }
+
+            data.NumRiverEdges = riverEdges;
+            data.MaxRiverFlux = maxFlux;
+        }
+
+        private static void ClassifyBiomes(WorldMapData data)
+        {
+            int numCells = data.NumCells;
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c])
+                {
+                    data.CellBiomeId[c] = (byte)BiomeType.Ocean;
+                    continue;
+                }
+
+                if (data.CellIsLake[c])
+                {
+                    data.CellBiomeId[c] = (byte)BiomeType.Lake;
+                    continue;
+                }
+
+                float t = data.CellTemperature[c];
+                float m = data.CellMoisture[c];
+                float e = data.CellElevation[c];
+
+                if (data.CellModernIce[c] >= 0.35f)
+                {
+                    data.CellBiomeId[c] = (byte)BiomeType.IceCap;
+                }
+                else if (e >= 0.68f)
+                {
+                    data.CellBiomeId[c] = (byte)BiomeType.AlpineMountain;
+                }
+                else if (t < 0.24f)
+                {
+                    data.CellBiomeId[c] = m < 0.25f ? (byte)BiomeType.ColdSteppe : (byte)BiomeType.Tundra;
+                }
+                else if (t < 0.42f)
+                {
+                    if (m < 0.22f) data.CellBiomeId[c] = (byte)BiomeType.ColdSteppe;
+                    else if (m < 0.44f) data.CellBiomeId[c] = (byte)BiomeType.TemperateGrassland;
+                    else data.CellBiomeId[c] = (byte)BiomeType.BorealForest;
+                }
+                else if (t < 0.68f)
+                {
+                    if (m < 0.17f) data.CellBiomeId[c] = (byte)BiomeType.Desert;
+                    else if (m < 0.34f) data.CellBiomeId[c] = (byte)BiomeType.TemperateGrassland;
+                    else if (m < 0.46f && t > 0.54f) data.CellBiomeId[c] = (byte)BiomeType.Mediterranean;
+                    else if (m < 0.72f) data.CellBiomeId[c] = (byte)BiomeType.TemperateForest;
+                    else data.CellBiomeId[c] = (byte)BiomeType.TemperateRainforest;
+                }
+                else
+                {
+                    if (m < 0.20f) data.CellBiomeId[c] = (byte)BiomeType.Desert;
+                    else if (m < 0.42f) data.CellBiomeId[c] = (byte)BiomeType.Savanna;
+                    else if (m < 0.66f) data.CellBiomeId[c] = (byte)BiomeType.TropicalDryForest;
+                    else data.CellBiomeId[c] = (byte)BiomeType.TropicalRainforest;
+                }
+            }
+        }
+
+        #endregion
+
+        #region Priority-Flood Helpers (O(N log N))
+
+        private static int RunCellPriorityFlood(
+            DualMesh.DualMesh mesh,
+            bool[] isLand,
+            float[] elev,
+            float[] filledElev,
+            int[] downstream,
+            int[] landOrder)
+        {
+            int numCells = mesh.NumCells;
+            var visited = new bool[numCells];
+            var heap = new MinFloatIntHeap(numCells);
+            Span<int> neighbors = stackalloc int[64];
+
+            for (int c = 0; c < numCells; c++)
+            {
+                downstream[c] = -1;
+                if (!isLand[c])
+                {
+                    visited[c] = true;
+                    filledElev[c] = Math.Min(0f, elev[c]);
+                    heap.Push(c, filledElev[c]);
+                }
+            }
+
+            // Fallback if a custom preset has 100% land: seed lowest map-boundary cell
+            if (heap.Count == 0 && numCells > 0)
+            {
+                int lowest = 0;
+                for (int c = 1; c < numCells; c++)
+                {
+                    if (elev[c] < elev[lowest]) lowest = c;
+                }
+                visited[lowest] = true;
+                filledElev[lowest] = elev[lowest];
+                heap.Push(lowest, filledElev[lowest]);
+            }
+
+            int orderCount = 0;
+            while (heap.Count > 0)
+            {
+                heap.Pop(out int c, out float curElev);
+                if (isLand[c])
+                    landOrder[orderCount++] = c;
+
+                int nCount = mesh.GetCellNeighbors(c, neighbors);
+                int limit = Math.Min(nCount, neighbors.Length);
+                for (int i = 0; i < limit; i++)
+                {
+                    int nb = neighbors[i];
+                    if (visited[nb]) continue;
+                    visited[nb] = true;
+
+                    float nbElev = elev[nb];
+                    float fElev = Math.Max(nbElev, curElev + 1e-5f);
+                    filledElev[nb] = fElev;
+                    downstream[nb] = c;
+                    heap.Push(nb, fElev);
+                }
+            }
+
+            return orderCount;
+        }
+
+        private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
+
+        private sealed class MinFloatIntHeap
+        {
+            private int[] _ids;
+            private float[] _keys;
+            public int Count { get; private set; }
+
+            public MinFloatIntHeap(int capacity)
+            {
+                int cap = Math.Max(16, capacity);
+                _ids = new int[cap];
+                _keys = new float[cap];
+            }
+
+            public void Push(int id, float key)
+            {
+                if (Count == _ids.Length)
+                {
+                    int newCap = _ids.Length * 2;
+                    Array.Resize(ref _ids, newCap);
+                    Array.Resize(ref _keys, newCap);
+                }
+                int i = Count++;
+                _ids[i] = id;
+                _keys[i] = key;
+                while (i > 0)
+                {
+                    int p = (i - 1) >> 1;
+                    if (_keys[p] <= _keys[i]) break;
+                    Swap(i, p);
+                    i = p;
+                }
+            }
+
+            public void Pop(out int id, out float key)
+            {
+                id = _ids[0];
+                key = _keys[0];
+                int last = --Count;
+                if (last > 0)
+                {
+                    _ids[0] = _ids[last];
+                    _keys[0] = _keys[last];
+                    int i = 0;
+                    while (true)
+                    {
+                        int l = (i << 1) + 1;
+                        int r = l + 1;
+                        int s = i;
+                        if (l < last && _keys[l] < _keys[s]) s = l;
+                        if (r < last && _keys[r] < _keys[s]) s = r;
+                        if (s == i) break;
+                        Swap(i, s);
+                        i = s;
+                    }
+                }
+            }
+
+            private void Swap(int a, int b)
+            {
+                int ti = _ids[a]; _ids[a] = _ids[b]; _ids[b] = ti;
+                float tk = _keys[a]; _keys[a] = _keys[b]; _keys[b] = tk;
+            }
+        }
+
+        #endregion
+    }
+}

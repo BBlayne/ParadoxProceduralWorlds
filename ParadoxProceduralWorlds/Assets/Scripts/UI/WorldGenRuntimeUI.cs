@@ -38,14 +38,24 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Text _roughnessValueText;
     private Slider _islandArcsSlider;
     private Text _islandArcsValueText;
+    private Slider _rainfallSlider;
+    private Text _rainfallValueText;
+    private Slider _erosionSlider;
+    private Text _erosionValueText;
+    private Slider _glaciationSlider;
+    private Text _glaciationValueText;
     private InputField _seedInput;
     private Dropdown _viewModeDropdown;
+    private Toggle _toggleRivers;
     private Toggle _toggleBoundaries;
     private Toggle _toggleArrows;
     private Toggle _toggleAncient;
     private Toggle _toggleHotspots;
+    private Toggle _toggleWinds;
     private Toggle _toggleWireframe;
     private Text _statsText;
+
+    private BeaverLoadingOverlay _loadingOverlay;
 
     // Right cell debug inspector controls
     private GameObject _inspectorPanel;
@@ -67,12 +77,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
     private void OnEnable()
     {
+        WorldEvents.OnWorldGenerationStarted += HandleGenerationStarted;
+        WorldEvents.OnWorldGenerationProgress += HandleGenerationProgress;
         WorldEvents.OnWorldMapGenerationFinished += HandleWorldGenerated;
         WorldEvents.OnMapCellSelected += HandleCellSelected;
     }
 
     private void OnDisable()
     {
+        WorldEvents.OnWorldGenerationStarted -= HandleGenerationStarted;
+        WorldEvents.OnWorldGenerationProgress -= HandleGenerationProgress;
         WorldEvents.OnWorldMapGenerationFinished -= HandleWorldGenerated;
         WorldEvents.OnMapCellSelected -= HandleCellSelected;
     }
@@ -90,6 +104,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
         BuildCanvas();
         BuildSettingsPanel();
         BuildCellInspectorPanel();
+
+        _loadingOverlay = gameObject.AddComponent<BeaverLoadingOverlay>();
+        _loadingOverlay.BuildUI(_canvas.transform, _font);
 
         SyncControlsFromWorldGenerator();
     }
@@ -141,11 +158,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
         rt.anchorMax = new Vector2(0f, 1f);
         rt.pivot = new Vector2(0f, 1f);
         rt.anchoredPosition = new Vector2(14f, -14f);
-        rt.sizeDelta = new Vector2(345f, 0f);
+        rt.sizeDelta = new Vector2(360f, 0f);
 
         var vlg = panel.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(10, 10, 8, 10);
-        vlg.spacing = 6f;
+        vlg.padding = new RectOffset(10, 10, 7, 8);
+        vlg.spacing = 4f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
@@ -155,16 +172,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
         csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         // Title bar with collapse toggle
-        GameObject header = CreateHorizontalRow(panel.transform, "Header", 30f, HeaderBg, new RectOffset(8, 6, 4, 4));
-        CreateLabel(header.transform, "World Generator", 15, FontStyle.Bold, TextLight, flexWidth: 1f);
-        Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 58f, 24f, ToggleSettingsCollapsed);
+        GameObject header = CreateHorizontalRow(panel.transform, "Header", 28f, HeaderBg, new RectOffset(8, 6, 3, 3));
+        CreateLabel(header.transform, "World Generator", 14, FontStyle.Bold, TextLight, flexWidth: 1f);
+        Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 54f, 22f, ToggleSettingsCollapsed);
         _collapseBtnText = collapseBtn.GetComponentInChildren<Text>();
 
         // Collapsible body
         _settingsBody = new GameObject("SettingsBody");
         _settingsBody.transform.SetParent(panel.transform, false);
         var bodyVlg = _settingsBody.AddComponent<VerticalLayoutGroup>();
-        bodyVlg.spacing = 6f;
+        bodyVlg.spacing = 4f;
         bodyVlg.childControlWidth = true;
         bodyVlg.childControlHeight = true;
         bodyVlg.childForceExpandWidth = true;
@@ -211,19 +228,34 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _settingsBody.transform, "Island Arcs", 0f, 100f, 75f, wholeNumbers: true,
             val => _islandArcsValueText.text = $"{Mathf.RoundToInt(val)}%");
 
+        // Rainfall / Moisture slider
+        (_rainfallSlider, _rainfallValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Rainfall", 0f, 100f, 68f, wholeNumbers: true,
+            val => _rainfallValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        // Fluvial Erosion slider
+        (_erosionSlider, _erosionValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Fluvial Erosion", 0f, 100f, 60f, wholeNumbers: true,
+            val => _erosionValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        // Glaciation / Fjords slider
+        (_glaciationSlider, _glaciationValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Glaciation & Fjords", 0f, 100f, 62f, wholeNumbers: true,
+            val => _glaciationValueText.text = $"{Mathf.RoundToInt(val)}%");
+
         // Seed row
-        GameObject seedRow = CreateHorizontalRow(_settingsBody.transform, "SeedRow", 26f, Color.clear, new RectOffset(0, 0, 0, 0));
-        CreateLabel(seedRow.transform, "Seed", 13, FontStyle.Normal, TextMuted, preferredWidth: 60f);
+        GameObject seedRow = CreateHorizontalRow(_settingsBody.transform, "SeedRow", 24f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateLabel(seedRow.transform, "Seed", 12, FontStyle.Normal, TextMuted, preferredWidth: 50f);
         _seedInput = CreateInputField(seedRow.transform, "Blayne");
-        CreateButton(seedRow.transform, "Rand", SecondaryBtn, 54f, 26f, () =>
+        CreateButton(seedRow.transform, "Rand", SecondaryBtn, 52f, 24f, () =>
         {
             _seedInput.text = $"World-{UnityEngine.Random.Range(1000, 99999)}";
         });
 
         // Action buttons
-        GameObject actionRow = CreateHorizontalRow(_settingsBody.transform, "ActionRow", 32f, Color.clear, new RectOffset(0, 0, 2, 2));
-        CreateButton(actionRow.transform, "Generate World", AccentBtn, 0f, 30f, OnGenerateClicked, flexWidth: 1f);
-        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 78f, 30f, () =>
+        GameObject actionRow = CreateHorizontalRow(_settingsBody.transform, "ActionRow", 28f, Color.clear, new RectOffset(0, 0, 1, 1));
+        CreateButton(actionRow.transform, "Generate World", AccentBtn, 0f, 28f, OnGenerateClicked, flexWidth: 1f);
+        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 72f, 28f, () =>
         {
             var pc = FindAnyObjectByType<PlayerController>();
             if (pc != null) pc.FitMapToView(instant: false);
@@ -234,51 +266,67 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _viewModeDropdown = CreateLabeledDropdown(
             _settingsBody.transform,
             "Base Layer",
-            new[] { "Terrain Relief", "Continents", "Tectonic Plates", "Crust Type", "Ancient Orogeny", "Temperature" },
+            new[]
+            {
+                "Terrain Relief",
+                "Biomes",
+                "Rainfall",
+                "Glaciation & Fjords",
+                "Watersheds",
+                "Continents",
+                "Tectonic Plates",
+                "Crust Type",
+                "Ancient Orogeny",
+                "Temperature"
+            },
             OnViewModeChanged);
 
         // Stackable Overlay Toggles
-        _toggleBoundaries = CreateToggle(_settingsBody.transform, "Tectonic Plate Boundaries (Color-Coded)", true, OnOverlayToggleChanged);
+        _toggleRivers = CreateToggle(_settingsBody.transform, "Rivers & Drainage Network", true, OnOverlayToggleChanged);
+        _toggleBoundaries = CreateToggle(_settingsBody.transform, "Tectonic Boundaries & Subduction Barbs", true, OnOverlayToggleChanged);
         _toggleArrows = CreateToggle(_settingsBody.transform, "Plate Direction Arrows (Euler Rotation)", true, OnOverlayToggleChanged);
         _toggleAncient = CreateToggle(_settingsBody.transform, "Ancient Orogeny Sutures (Cratons)", true, OnOverlayToggleChanged);
         _toggleHotspots = CreateToggle(_settingsBody.transform, "Hotspots & Volcanic Island Chains", true, OnOverlayToggleChanged);
+        _toggleWinds = CreateToggle(_settingsBody.transform, "Prevailing Planetary Wind Belts", false, OnOverlayToggleChanged);
         _toggleWireframe = CreateToggle(_settingsBody.transform, "Voronoi Cell Wireframe", false, OnOverlayToggleChanged);
 
-        // Compact Color Legend
+        // Bold Color-Coded Boundary & Feature Legend
         BuildLegend(_settingsBody.transform);
 
         // Live Stats Footer
-        _statsText = CreateLabel(_settingsBody.transform, "Ready...", 11, FontStyle.Italic, TextMuted, preferredHeight: 32f);
+        _statsText = CreateLabel(_settingsBody.transform, "Ready...", 11, FontStyle.Italic, TextMuted, preferredHeight: 34f);
         _statsText.horizontalOverflow = HorizontalWrapMode.Wrap;
     }
 
     private void BuildLegend(Transform parent)
     {
-        GameObject box = CreatePanel(parent, "LegendBox", new Color(0.06f, 0.08f, 0.11f, 0.85f));
+        GameObject box = CreatePanel(parent, "LegendBox", new Color(0.05f, 0.07f, 0.11f, 0.92f));
         var vlg = box.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(6, 6, 4, 4);
-        vlg.spacing = 2f;
+        vlg.padding = new RectOffset(6, 6, 5, 5);
+        vlg.spacing = 3f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
 
         AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorConvergentCollision, "Cont-Cont Collision",
-            WorldMapOverlayRenderer.ColorConvergentSubduction, "Subduction");
-        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorConvergentOceanicArc, "Oceanic Island Arc",
+            WorldMapOverlayRenderer.ColorConvergentSubduction, "▲ Subduction (O-C)");
+        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorConvergentOceanicArc, "▲ Subduction (Arc)",
             WorldMapOverlayRenderer.ColorTransform, "Transform Fault");
         AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorDivergentRidge, "Mid-Ocean Ridge",
             WorldMapOverlayRenderer.ColorDivergentRift, "Continental Rift");
         AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorAncientSuture, "Ancient Suture",
             WorldMapOverlayRenderer.ColorHotspotPlume, "Hotspot Plume");
+        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorRiver, "Voronoi Rivers",
+            new Color32(72, 192, 255, 255), "Lakes & Glaciers");
     }
 
     private void AddLegendRow(Transform parent, Color32 c1, string label1, Color32 c2, string label2)
     {
         GameObject row = CreateHorizontalRow(parent, "LegendRow", 16f, Color.clear, new RectOffset(0, 0, 0, 0));
         AddSwatch(row.transform, c1);
-        CreateLabel(row.transform, label1, 10, FontStyle.Normal, TextMuted, flexWidth: 1f);
+        CreateLabel(row.transform, label1, 10, FontStyle.Bold, c1, flexWidth: 1f);
         AddSwatch(row.transform, c2);
-        CreateLabel(row.transform, label2, 10, FontStyle.Normal, TextMuted, flexWidth: 1f);
+        CreateLabel(row.transform, label2, 10, FontStyle.Bold, c2, flexWidth: 1f);
     }
 
     private static void AddSwatch(Transform parent, Color32 color)
@@ -288,9 +336,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
         var img = go.AddComponent<Image>();
         img.color = color;
         var le = go.AddComponent<LayoutElement>();
-        le.preferredWidth = 10f;
-        le.preferredHeight = 10f;
-        le.minWidth = 10f;
+        le.preferredWidth = 11f;
+        le.preferredHeight = 11f;
+        le.minWidth = 11f;
     }
 
     #endregion
@@ -327,6 +375,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         });
 
         _inspectorBody = CreateLabel(_inspectorPanel.transform, "Click any cell on the map to inspect it.", 12, FontStyle.Normal, TextLight);
+        _inspectorBody.supportRichText = true;
         _inspectorBody.horizontalOverflow = HorizontalWrapMode.Wrap;
         _inspectorBody.verticalOverflow = VerticalWrapMode.Overflow;
 
@@ -363,23 +412,27 @@ public class WorldGenRuntimeUI : MonoBehaviour
         int contId = data.CellContinentId[cellId];
         TectonicPlate plate = (plateId >= 0 && plateId < data.NumPlates) ? data.Plates[plateId] : default;
 
-        // Inspect incident edges to report strongest tectonic boundary touching this cell
+        // Inspect incident edges to report strongest tectonic boundary & river edge touching this cell
         Span<int> cellEdges = stackalloc int[64];
         int edgeCount = mesh.GetCellEdges(cellId, cellEdges);
         int edgeLim = Math.Min(edgeCount, cellEdges.Length);
         PlateBoundaryType strongestBoundary = PlateBoundaryType.None;
         float strongestStress = 0f;
+        int strongestEdgeId = -1;
         bool hasAncientSuture = false;
+        float maxAdjacentRiverFlux = 0f;
 
         for (int i = 0; i < edgeLim; i++)
         {
             int eId = cellEdges[i];
             if (data.EdgeIsAncientSuture[eId]) hasAncientSuture = true;
+            if (data.EdgeRiverFlux[eId] > maxAdjacentRiverFlux) maxAdjacentRiverFlux = data.EdgeRiverFlux[eId];
             PlateBoundaryType bt = data.EdgePlateBoundary[eId];
             if (bt != PlateBoundaryType.None && (strongestBoundary == PlateBoundaryType.None || Mathf.Abs(data.EdgeBoundaryStress[eId]) > Mathf.Abs(strongestStress)))
             {
                 strongestBoundary = bt;
                 strongestStress = data.EdgeBoundaryStress[eId];
+                strongestEdgeId = eId;
             }
         }
 
@@ -400,15 +453,46 @@ public class WorldGenRuntimeUI : MonoBehaviour
             landmassLabel += $" [{data.Landmasses[contId - 1].CellCount:N0} cells]";
         }
 
+        // Bold, color-coded tectonic boundary callout!
+        string boundaryRichText;
+        if (strongestBoundary == PlateBoundaryType.None)
+        {
+            boundaryRichText = "<color=#9AA6B8>Plate Interior</color>";
+        }
+        else
+        {
+            Color32 bCol = WorldMapOverlayRenderer.GetBoundaryColor(strongestBoundary);
+            string hex = WorldMapOverlayRenderer.ColorToHex(bCol);
+            string bName = WorldMapOverlayRenderer.GetBoundaryDisplayName(strongestBoundary);
+            string subRole = "";
+            if ((strongestBoundary == PlateBoundaryType.ConvergentSubduction ||
+                 strongestBoundary == PlateBoundaryType.ConvergentOceanicArc) && strongestEdgeId >= 0)
+            {
+                int over = data.EdgeOverridingCell[strongestEdgeId];
+                if (over >= 0)
+                    subRole = over == cellId ? " [Overriding]" : " [Subducting]";
+            }
+            boundaryRichText = $"<b><color={hex}>{bName}{subRole}</color></b> ({strongestStress:+0.00;-0.00})";
+        }
+
+        BiomeType biome = (BiomeType)data.CellBiomeId[cellId];
+        string biomeHex = WorldMapOverlayRenderer.ColorToHex(WorldMapOverlayRenderer.GetBiomeColor(biome));
+        string surfaceText = data.CellIsLake[cellId]
+            ? "<b><color=#48C0FF>Lake</color></b>"
+            : (data.CellIsLand[cellId] ? "Land" : "Ocean");
+
         var sb = new StringBuilder();
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
-        sb.AppendLine($"Surface: {(data.CellIsLand[cellId] ? "Land" : "Ocean")}  |  Crust: {data.CellCrustType[cellId]}");
-        sb.AppendLine($"Landmass: {landmassLabel}");
-        sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00}  |  Coast Dist: {data.CellCoastDistance[cellId]}  |  Temp: {data.CellTemperature[cellId]:F2}");
+        sb.AppendLine($"Surface: {surfaceText}  |  Crust: {data.CellCrustType[cellId]}");
+        sb.AppendLine($"Biome: <b><color={biomeHex}>{biome}</color></b>  |  Landmass: {landmassLabel}");
+        sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00} (Δ{data.CellErosionDelta[cellId]:+0.00;-0.00})  |  Coast: {data.CellCoastDistance[cellId]}");
+        sb.AppendLine($"Climate: Temp {data.CellTemperature[cellId]:F2} | Rain {data.CellRainfall[cellId]:F2} | Moist {data.CellMoisture[cellId]:F2}");
+        sb.AppendLine($"Hydrology: River {(maxAdjacentRiverFlux > 0f ? $"<b><color=#2AA2FF>{maxAdjacentRiverFlux:F1}</color></b>" : "None")}  |  Basin #{data.CellWatershedId[cellId]}");
+        sb.AppendLine($"Glaciation: Modern {data.CellModernIce[cellId]:F2}  |  Paleo-LGM {data.CellPaleoIce[cellId]:F2}");
         sb.AppendLine($"Plate: #{plateId} [{plate.SizeTier}] ({plate.DominantCrust}, {plate.ContinentalCellFraction * 100f:F0}% Cont)");
-        sb.AppendLine($"Motion: {speed:F2} u/t @ {headingDeg:F0}°  ({vx:+0.00;-0.00}, {vy:+0.00;-0.00})");
-        sb.AppendLine($"Boundary: {(strongestBoundary == PlateBoundaryType.None ? "Interior" : $"{strongestBoundary} ({strongestStress:+0.00;-0.00})")}");
-        sb.AppendLine($"Ancient Orogeny: {data.CellAncientOrogeny[cellId]:F2}{(hasAncientSuture ? " [Suture]" : "")}");
+        sb.AppendLine($"Motion: {speed:F2} u/t @ {headingDeg:F0}°");
+        sb.AppendLine($"Boundary: {boundaryRichText}");
+        sb.AppendLine($"Ancient Orogeny: {data.CellAncientOrogeny[cellId]:F2}{(hasAncientSuture ? " <b><color=#BE5FFF>[Suture]</color></b>" : "")}");
         sb.Append($"Hotspot Activity: {data.CellHotspotIntensity[cellId]:F2}");
 
         _inspectorHeader.text = $"Cell #{cellId}";
@@ -482,6 +566,15 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         _islandArcsSlider.value = Mathf.RoundToInt(cfg.IslandArcStrength * 100f);
         _islandArcsValueText.text = $"{Mathf.RoundToInt(_islandArcsSlider.value)}%";
+
+        _rainfallSlider.value = Mathf.RoundToInt(cfg.RainfallIntensity * 100f);
+        _rainfallValueText.text = $"{Mathf.RoundToInt(_rainfallSlider.value)}%";
+
+        _erosionSlider.value = Mathf.RoundToInt(cfg.FluvialErosionStrength * 100f);
+        _erosionValueText.text = $"{Mathf.RoundToInt(_erosionSlider.value)}%";
+
+        _glaciationSlider.value = Mathf.RoundToInt(cfg.GlaciationIntensity * 100f);
+        _glaciationValueText.text = $"{Mathf.RoundToInt(_glaciationSlider.value)}%";
         _suppressCallbacks = false;
     }
 
@@ -503,10 +596,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         wg.OverlayOptions = new MapOverlayOptions
         {
+            ShowRivers = _toggleRivers.isOn,
             ShowPlateBoundaries = _toggleBoundaries.isOn,
             ShowPlateArrows = _toggleArrows.isOn,
             ShowAncientSutures = _toggleAncient.isOn,
             ShowHotspots = _toggleHotspots.isOn,
+            ShowWindArrows = _toggleWinds.isOn,
             ShowCellWireframe = _toggleWireframe.isOn
         };
         wg.RefreshOverlays();
@@ -534,6 +629,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
         config.LandToWaterRatio = landRatio;
         config.CoastlineRoughness = _roughnessSlider.value / 100f;
         config.IslandArcStrength = _islandArcsSlider.value / 100f;
+        config.RainfallIntensity = _rainfallSlider.value / 100f;
+        config.FluvialErosionStrength = _erosionSlider.value / 100f;
+        config.GlaciationIntensity = _glaciationSlider.value / 100f;
         config.CylindricalWrapX = wg.CylindricalWrapX;
         config.LloydRelaxationIterations = wg.LloydRelaxationIterations;
         config.SiteLayout = wg.SiteLayout;
@@ -544,21 +642,42 @@ public class WorldGenRuntimeUI : MonoBehaviour
         wg.NumberOfTectonicPlates = plates;
         wg.NumberOfContinents = continents;
         wg.WorldLandmassPercentage = landRatio;
+        wg.CoastlineRoughness = config.CoastlineRoughness;
+        wg.IslandArcStrength = config.IslandArcStrength;
+        wg.RainfallIntensity = config.RainfallIntensity;
+        wg.FluvialErosionStrength = config.FluvialErosionStrength;
+        wg.GlaciationIntensity = config.GlaciationIntensity;
         wg.MapViewMode = (EMapViewMode)_viewModeDropdown.value;
         wg.OverlayOptions = new MapOverlayOptions
         {
+            ShowRivers = _toggleRivers.isOn,
             ShowPlateBoundaries = _toggleBoundaries.isOn,
             ShowPlateArrows = _toggleArrows.isOn,
             ShowAncientSutures = _toggleAncient.isOn,
             ShowHotspots = _toggleHotspots.isOn,
+            ShowWindArrows = _toggleWinds.isOn,
             ShowCellWireframe = _toggleWireframe.isOn
         };
 
         wg.GenerateWorldWithConfig(config);
     }
 
+    private void HandleGenerationStarted()
+    {
+        if (_loadingOverlay != null)
+            _loadingOverlay.Show("Preparing World...", "Chomping timber & initializing simulation...", 0.03f);
+    }
+
+    private void HandleGenerationProgress(float progress01, string stageTitle, string stageDetail)
+    {
+        if (_loadingOverlay != null)
+            _loadingOverlay.Show(stageTitle, stageDetail, progress01);
+    }
+
     private void HandleWorldGenerated()
     {
+        if (_loadingOverlay != null)
+            _loadingOverlay.Hide();
         SyncControlsFromWorldGenerator();
     }
 
@@ -592,15 +711,32 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _landRatioSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.WorldLandmassPercentage * 100f), 10, 70);
         _landRatioValueText.text = $"{Mathf.RoundToInt(_landRatioSlider.value)}%";
 
+        _roughnessSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.CoastlineRoughness * 100f), 10, 100);
+        _roughnessValueText.text = $"{Mathf.RoundToInt(_roughnessSlider.value)}%";
+
+        _islandArcsSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.IslandArcStrength * 100f), 0, 100);
+        _islandArcsValueText.text = $"{Mathf.RoundToInt(_islandArcsSlider.value)}%";
+
+        _rainfallSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.RainfallIntensity * 100f), 0, 100);
+        _rainfallValueText.text = $"{Mathf.RoundToInt(_rainfallSlider.value)}%";
+
+        _erosionSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.FluvialErosionStrength * 100f), 0, 100);
+        _erosionValueText.text = $"{Mathf.RoundToInt(_erosionSlider.value)}%";
+
+        _glaciationSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.GlaciationIntensity * 100f), 0, 100);
+        _glaciationValueText.text = $"{Mathf.RoundToInt(_glaciationSlider.value)}%";
+
         if (!string.IsNullOrEmpty(wg.SeedString))
             _seedInput.text = wg.SeedString;
 
         _viewModeDropdown.value = (int)wg.MapViewMode;
         _viewModeDropdown.RefreshShownValue();
+        _toggleRivers.isOn = wg.OverlayOptions.ShowRivers;
         _toggleBoundaries.isOn = wg.OverlayOptions.ShowPlateBoundaries;
         _toggleArrows.isOn = wg.OverlayOptions.ShowPlateArrows;
         _toggleAncient.isOn = wg.OverlayOptions.ShowAncientSutures;
         _toggleHotspots.isOn = wg.OverlayOptions.ShowHotspots;
+        _toggleWinds.isOn = wg.OverlayOptions.ShowWindArrows;
         _toggleWireframe.isOn = wg.OverlayOptions.ShowCellWireframe;
         _suppressCallbacks = false;
 
@@ -609,7 +745,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         {
             _statsText.text =
                 $"{data.NumCells:N0} cells | {wg.LastGenerationMs} ms | Land {data.ComputeActualLandFraction() * 100f:F1}%\n" +
-                $"Plates: {data.NumPlates} | Continents: {data.NumContinents} | Maj.Islands: {data.NumMajorIslands} | Islands: {data.NumSmallIslands}";
+                $"Cont: {data.NumContinents} | Maj.Isl: {data.NumMajorIslands} | Lakes: {data.NumLakes} | Rivers: {data.NumRiverEdges:N0}";
         }
     }
 
@@ -738,16 +874,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
 
-        GameObject topRow = CreateHorizontalRow(container.transform, "TopRow", 18f, Color.clear, new RectOffset(0, 0, 0, 0));
-        CreateLabel(topRow.transform, label, 12, FontStyle.Normal, TextMuted, flexWidth: 1f);
-        Text valText = CreateLabel(topRow.transform, initial.ToString("N0"), 12, FontStyle.Bold, TextLight, preferredWidth: 72f);
+        GameObject topRow = CreateHorizontalRow(container.transform, "TopRow", 15f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateLabel(topRow.transform, label, 11, FontStyle.Normal, TextMuted, flexWidth: 1f);
+        Text valText = CreateLabel(topRow.transform, initial.ToString("N0"), 11, FontStyle.Bold, TextLight, preferredWidth: 68f);
         valText.alignment = TextAnchor.MiddleRight;
 
         var sliderGo = new GameObject("SliderControl");
         sliderGo.transform.SetParent(container.transform, false);
         var le = sliderGo.AddComponent<LayoutElement>();
-        le.preferredHeight = 18f;
-        le.minHeight = 18f;
+        le.preferredHeight = 15f;
+        le.minHeight = 15f;
 
         var bgGo = new GameObject("Background");
         bgGo.transform.SetParent(sliderGo.transform, false);
@@ -860,7 +996,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         trt.anchorMin = new Vector2(0f, 0f);
         trt.anchorMax = new Vector2(1f, 0f);
         trt.pivot = new Vector2(0.5f, 1f);
-        trt.sizeDelta = new Vector2(0f, 160f);
+        trt.sizeDelta = new Vector2(0f, 220f);
 
         var scrollRect = templateGo.AddComponent<ScrollRect>();
         scrollRect.horizontal = false;
@@ -934,16 +1070,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
     private Toggle CreateToggle(Transform parent, string label, bool initial, Action<bool> onChanged)
     {
-        GameObject row = CreateHorizontalRow(parent, "Toggle_" + label, 22f, Color.clear, new RectOffset(0, 0, 0, 0));
+        GameObject row = CreateHorizontalRow(parent, "Toggle_" + label, 19f, Color.clear, new RectOffset(0, 0, 0, 0));
 
         var boxGo = new GameObject("Box");
         boxGo.transform.SetParent(row.transform, false);
         var boxImg = boxGo.AddComponent<Image>();
         boxImg.color = ControlBg;
         var boxLe = boxGo.AddComponent<LayoutElement>();
-        boxLe.preferredWidth = 18f;
-        boxLe.preferredHeight = 18f;
-        boxLe.minWidth = 18f;
+        boxLe.preferredWidth = 15f;
+        boxLe.preferredHeight = 15f;
+        boxLe.minWidth = 15f;
 
         var checkGo = new GameObject("Checkmark");
         checkGo.transform.SetParent(boxGo.transform, false);

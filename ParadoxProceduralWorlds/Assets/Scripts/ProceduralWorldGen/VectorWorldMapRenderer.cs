@@ -227,16 +227,16 @@ public class VectorWorldMapRenderer : MonoBehaviour
     {
         if (data == null || data.Mesh == null) return null;
 
-        bool anyEnabled = options.ShowPlateBoundaries || options.ShowPlateArrows ||
-                          options.ShowAncientSutures || options.ShowHotspots || options.ShowCellWireframe;
+        bool anyEnabled = options.ShowRivers || options.ShowPlateBoundaries || options.ShowPlateArrows ||
+                          options.ShowAncientSutures || options.ShowHotspots || options.ShowWindArrows || options.ShowCellWireframe;
         if (!anyEnabled) return null;
 
         DualMesh mesh = data.Mesh;
-        var verts = new List<Vector3>(16384);
-        var normals = new List<Vector3>(16384);
-        var uvs = new List<Vector2>(16384);
-        var cols = new List<Color32>(16384);
-        var tris = new List<int>(24576);
+        var verts = new List<Vector3>(32768);
+        var normals = new List<Vector3>(32768);
+        var uvs = new List<Vector2>(32768);
+        var cols = new List<Color32>(32768);
+        var tris = new List<int>(49152);
         double halfW = mesh.WorldWidth * 0.5;
 
         // 1. Voronoi wireframe (always crisp 0.9 px wide at any zoom!)
@@ -253,7 +253,32 @@ public class VectorWorldMapRenderer : MonoBehaviour
             }
         }
 
-        // 2. Ancient orogeny craton sutures (2.2 px purple)
+        // 2. Paradox-style Voronoi-Edge Rivers scaled smoothly by sqrt(discharge flux)
+        if (options.ShowRivers && data.NumRiverEdges > 0)
+        {
+            float invSqrtMax = 1.0f / Mathf.Sqrt(Mathf.Max(1f, data.MaxRiverFlux));
+            Color32 riverCase = new Color32(10, 42, 86, 210);
+            Color32 riverCore = WorldMapOverlayRenderer.ColorRiver;
+
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                float flux = data.EdgeRiverFlux[e];
+                if (flux <= 0f) continue;
+
+                mesh.GetEdgeTriangles(e, out int tA, out int tB);
+                if (tB < 0) continue;
+
+                Point2D a = mesh.TriangleCentroids[tA];
+                Point2D b = mesh.TriangleCentroids[tB];
+                float t = Mathf.Clamp01(Mathf.Sqrt(flux) * invSqrtMax);
+                float widthPx = 1.25f + t * 3.65f;
+
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: widthPx + 1.1f, riverCase);
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: widthPx, riverCore);
+            }
+        }
+
+        // 3. Ancient orogeny craton sutures (2.2 px purple)
         if (options.ShowAncientSutures)
         {
             for (int e = 0; e < mesh.NumEdges; e++)
@@ -266,9 +291,12 @@ public class VectorWorldMapRenderer : MonoBehaviour
             }
         }
 
-        // 3. Color-coded active tectonic plate boundaries (3.0 px crisp screen stroke)
+        // 4. Bold, high-contrast color-coded tectonic plate boundaries + directional subduction sawtooth barbs!
         if (options.ShowPlateBoundaries)
         {
+            Color32 darkCasing = new Color32(12, 14, 20, 215);
+            int subBarbCounter = 0;
+
             for (int e = 0; e < mesh.NumEdges; e++)
             {
                 PlateBoundaryType bType = data.EdgePlateBoundary[e];
@@ -280,7 +308,28 @@ public class VectorWorldMapRenderer : MonoBehaviour
                 Point2D a = mesh.TriangleCentroids[tA];
                 Point2D b = mesh.TriangleCentroids[tB];
                 Color32 color = WorldMapOverlayRenderer.GetBoundaryColor(bType);
-                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 3.0f, color);
+
+                float strokePx = (bType == PlateBoundaryType.ConvergentSubduction ||
+                                  bType == PlateBoundaryType.ConvergentOceanicArc ||
+                                  bType == PlateBoundaryType.ConvergentCollision) ? 3.2f : 2.7f;
+
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: strokePx + 1.8f, darkCasing);
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: strokePx, color);
+
+                // Draw crisp geological sawtooth barbs pointing onto the OVERRIDING plate for subduction zones!
+                if (bType == PlateBoundaryType.ConvergentSubduction || bType == PlateBoundaryType.ConvergentOceanicArc)
+                {
+                    subBarbCounter++;
+                    int stride = mesh.NumCells >= 40000 ? 3 : 2;
+                    if (subBarbCounter % stride == 0)
+                    {
+                        int overCell = data.EdgeOverridingCell[e];
+                        if (overCell >= 0)
+                        {
+                            AppendWrappedSubductionBarb(mesh, verts, normals, uvs, cols, tris, a, b, mesh.CellSites[overCell], halfW, darkCasing, color);
+                        }
+                    }
+                }
             }
         }
 
@@ -339,7 +388,93 @@ public class VectorWorldMapRenderer : MonoBehaviour
             }
         }
 
+        // 6. Optional Prevailing Planetary Wind Arrows (Trades / Westerlies / Polar Easterlies)
+        if (options.ShowWindArrows)
+        {
+            int colsGrid = 16;
+            int rowsGrid = 8;
+            for (int r = 0; r < rowsGrid; r++)
+            {
+                double y = ((r + 0.5) / rowsGrid) * mesh.WorldHeight;
+                for (int c = 0; c < colsGrid; c++)
+                {
+                    double x = ((c + 0.5) / colsGrid) * mesh.WorldWidth;
+                    int cellId = mesh.FindNearestCell(new Point2D(x, y));
+                    if (cellId < 0) continue;
+
+                    Vector2 dir = new Vector2(data.CellWindX[cellId], data.CellWindY[cellId]);
+                    if (dir.sqrMagnitude < 0.01f) continue;
+                    dir.Normalize();
+
+                    Point2D center = new Point2D(x, y);
+                    AppendScreenArrow(verts, normals, uvs, cols, tris, center, dir, totalPxLen: 22f, stemPxWidth: 3.2f, new Color32(10, 24, 34, 180));
+                    AppendScreenArrow(verts, normals, uvs, cols, tris, center, dir, totalPxLen: 19f, stemPxWidth: 1.7f, new Color32(145, 240, 255, 230));
+                }
+            }
+        }
+
         return FinalizeVectorMesh(verts, normals, uvs, cols, tris, mesh.WorldWidth, mesh.WorldHeight, "DualMesh_VectorOverlays");
+    }
+
+    private static void AppendWrappedSubductionBarb(
+        DualMesh mesh,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D a, Point2D b, Point2D overridingSite, double halfW, Color32 outlineColor, Color32 fillColor)
+    {
+        if (mesh.IsCylindrical && Math.Abs(a.X - b.X) > halfW)
+            return;
+
+        Point2D mid = new Point2D((a.X + b.X) * 0.5, (a.Y + b.Y) * 0.5);
+        double tx = b.X - a.X;
+        double ty = b.Y - a.Y;
+        double tLen = Math.Sqrt(tx * tx + ty * ty);
+        if (tLen < 1e-5) return;
+        tx /= tLen;
+        ty /= tLen;
+
+        // Perpendicular unit normal oriented toward the overriding plate cell
+        double nx = -ty;
+        double ny = tx;
+        double ox = overridingSite.X - mid.X;
+        if (mesh.IsCylindrical)
+        {
+            if (ox > halfW) ox -= mesh.WorldWidth;
+            else if (ox < -halfW) ox += mesh.WorldWidth;
+        }
+        double oy = overridingSite.Y - mid.Y;
+        if (nx * ox + ny * oy < 0.0)
+        {
+            nx = -nx;
+            ny = -ny;
+        }
+
+        Vector2 tan = new Vector2((float)tx, (float)ty);
+        Vector2 nrm = new Vector2((float)nx, (float)ny);
+
+        // Dark outer triangle + crisp colored geological subduction tooth pointing onto overriding plate
+        AppendScreenBarbTriangle(verts, normals, uvs, cols, tris, mid, tan, nrm, baseHalfPx: 5.2f, heightPx: 9.8f, outlineColor);
+        AppendScreenBarbTriangle(verts, normals, uvs, cols, tris, mid, tan, nrm, baseHalfPx: 3.7f, heightPx: 7.4f, fillColor);
+    }
+
+    private static void AppendScreenBarbTriangle(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D anchor, Vector2 tan, Vector2 nrm, float baseHalfPx, float heightPx, Color32 color)
+    {
+        Vector3 c = new Vector3((float)anchor.X, (float)anchor.Y, 0f);
+        Vector2 mode = new Vector2(1f, 0f);
+
+        Vector2 p0 = -tan * baseHalfPx + nrm * 0.8f;
+        Vector2 p1 = tan * baseHalfPx + nrm * 0.8f;
+        Vector2 tip = nrm * (heightPx + 0.8f);
+
+        int idx = verts.Count;
+        verts.Add(c); normals.Add(p0); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(p1); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(tip); uvs.Add(mode); cols.Add(color);
+
+        // Double-sided safe winding so barb always renders regardless of edge direction
+        tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+        tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 1);
     }
 
     private static Mesh BuildVectorSelectionMesh(WorldMapData data, int selectedCellId)

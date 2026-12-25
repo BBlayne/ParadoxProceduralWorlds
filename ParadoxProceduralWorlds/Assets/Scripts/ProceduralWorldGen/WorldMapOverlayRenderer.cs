@@ -9,6 +9,10 @@ using UnityEngine.Rendering;
 public enum EMapViewMode
 {
     TerrainRelief,
+    Biomes,
+    Rainfall,
+    Glaciation,
+    Watersheds,
     Continents,
     TectonicPlates,
     CrustType,
@@ -19,18 +23,22 @@ public enum EMapViewMode
 [Serializable]
 public struct MapOverlayOptions
 {
+    public bool ShowRivers;
     public bool ShowPlateBoundaries;
     public bool ShowPlateArrows;
     public bool ShowAncientSutures;
     public bool ShowHotspots;
+    public bool ShowWindArrows;
     public bool ShowCellWireframe;
 
     public static MapOverlayOptions Default => new MapOverlayOptions
     {
+        ShowRivers = true,
         ShowPlateBoundaries = true,
         ShowPlateArrows = true,
         ShowAncientSutures = true,
         ShowHotspots = true,
+        ShowWindArrows = false,
         ShowCellWireframe = false
     };
 }
@@ -47,16 +55,56 @@ public static class WorldMapOverlayRenderer
 {
     private static Material _vertexColorMat;
 
-    // Color legend constants shared with UI
-    public static readonly Color32 ColorConvergentCollision = new Color32(235, 35, 85, 245);
-    public static readonly Color32 ColorConvergentSubduction = new Color32(255, 115, 20, 245);
-    public static readonly Color32 ColorConvergentOceanicArc = new Color32(255, 175, 55, 240);
-    public static readonly Color32 ColorDivergentRidge = new Color32(0, 220, 255, 235);
-    public static readonly Color32 ColorDivergentRift = new Color32(75, 130, 255, 240);
-    public static readonly Color32 ColorTransform = new Color32(255, 235, 55, 235);
-    public static readonly Color32 ColorAncientSuture = new Color32(185, 85, 255, 220);
+    // High-contrast color legend constants shared with UI & live vector renderer
+    public static readonly Color32 ColorConvergentCollision = new Color32(235, 30, 80, 250);
+    public static readonly Color32 ColorConvergentSubduction = new Color32(255, 95, 10, 255);
+    public static readonly Color32 ColorConvergentOceanicArc = new Color32(255, 195, 25, 255);
+    public static readonly Color32 ColorDivergentRidge = new Color32(0, 225, 255, 245);
+    public static readonly Color32 ColorDivergentRift = new Color32(75, 135, 255, 250);
+    public static readonly Color32 ColorTransform = new Color32(70, 235, 115, 245);
+    public static readonly Color32 ColorAncientSuture = new Color32(190, 95, 255, 225);
     public static readonly Color32 ColorHotspotPlume = new Color32(255, 50, 210, 255);
     public static readonly Color32 ColorHotspotTrack = new Color32(255, 160, 75, 220);
+    public static readonly Color32 ColorRiver = new Color32(42, 162, 255, 245);
+
+    public static string GetBoundaryDisplayName(PlateBoundaryType type)
+    {
+        switch (type)
+        {
+            case PlateBoundaryType.ConvergentCollision: return "Continental Collision";
+            case PlateBoundaryType.ConvergentSubduction: return "Subduction (Ocean-Cont)";
+            case PlateBoundaryType.ConvergentOceanicArc: return "Subduction (Island Arc)";
+            case PlateBoundaryType.DivergentRidge: return "Mid-Ocean Ridge";
+            case PlateBoundaryType.DivergentRift: return "Continental Rift";
+            case PlateBoundaryType.Transform: return "Transform Fault";
+            default: return "Plate Interior";
+        }
+    }
+
+    public static string ColorToHex(Color32 c) => $"#{c.r:X2}{c.g:X2}{c.b:X2}";
+
+    public static Color32 GetBiomeColor(BiomeType biome)
+    {
+        switch (biome)
+        {
+            case BiomeType.Ocean: return new Color32(18, 52, 108, 255);
+            case BiomeType.Lake: return new Color32(48, 148, 226, 255);
+            case BiomeType.IceCap: return new Color32(236, 244, 252, 255);
+            case BiomeType.Tundra: return new Color32(142, 156, 138, 255);
+            case BiomeType.BorealForest: return new Color32(48, 96, 68, 255);
+            case BiomeType.ColdSteppe: return new Color32(158, 152, 112, 255);
+            case BiomeType.TemperateRainforest: return new Color32(34, 118, 72, 255);
+            case BiomeType.TemperateForest: return new Color32(72, 138, 66, 255);
+            case BiomeType.TemperateGrassland: return new Color32(146, 174, 88, 255);
+            case BiomeType.Mediterranean: return new Color32(154, 150, 74, 255);
+            case BiomeType.Desert: return new Color32(218, 188, 126, 255);
+            case BiomeType.Savanna: return new Color32(186, 168, 82, 255);
+            case BiomeType.TropicalDryForest: return new Color32(106, 148, 62, 255);
+            case BiomeType.TropicalRainforest: return new Color32(26, 108, 46, 255);
+            case BiomeType.AlpineMountain: return new Color32(146, 138, 132, 255);
+            default: return new Color32(128, 128, 128, 255);
+        }
+    }
 
     private static Material GetVertexColorMaterial()
     {
@@ -193,6 +241,130 @@ public static class WorldMapOverlayRenderer
                 break;
             }
 
+            case EMapViewMode.Biomes:
+            {
+                Span<int> neighbors = stackalloc int[64];
+                double halfW = mesh.WorldWidth * 0.5;
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        float e = data.CellElevation[c];
+                        if (data.CellCrustType[c] == CrustType.Continental)
+                        {
+                            float t = Mathf.Clamp01((-e) / 0.25f);
+                            colors[c] = Color.Lerp(new Color(0.20f, 0.54f, 0.76f), new Color(0.12f, 0.38f, 0.62f), t);
+                        }
+                        else
+                        {
+                            float t = Mathf.Clamp01((-e - 0.15f) / 0.85f);
+                            colors[c] = Color.Lerp(new Color(0.10f, 0.28f, 0.52f), new Color(0.02f, 0.06f, 0.20f), t);
+                        }
+                        continue;
+                    }
+
+                    Color col = GetBiomeColor((BiomeType)data.CellBiomeId[c]);
+                    if (!data.CellIsLake[c])
+                    {
+                        col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
+                    }
+                    col.a = 1f;
+                    colors[c] = col;
+                }
+                break;
+            }
+
+            case EMapViewMode.Rainfall:
+            {
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        colors[c] = new Color32(16, 36, 68, 255);
+                    }
+                    else if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(70, 195, 255, 255);
+                    }
+                    else
+                    {
+                        float r = Mathf.Clamp01(data.CellRainfall[c]);
+                        Color col;
+                        if (r < 0.25f)
+                            col = Color.Lerp(new Color(0.84f, 0.64f, 0.34f), new Color(0.76f, 0.78f, 0.36f), r / 0.25f);
+                        else if (r < 0.58f)
+                            col = Color.Lerp(new Color(0.76f, 0.78f, 0.36f), new Color(0.22f, 0.68f, 0.42f), (r - 0.25f) / 0.33f);
+                        else
+                            col = Color.Lerp(new Color(0.22f, 0.68f, 0.42f), new Color(0.06f, 0.34f, 0.62f), (r - 0.58f) / 0.42f);
+                        colors[c] = col;
+                    }
+                }
+                break;
+            }
+
+            case EMapViewMode.Glaciation:
+            {
+                for (int c = 0; c < n; c++)
+                {
+                    float paleo = Mathf.Clamp01(data.CellPaleoIce[c]);
+                    float modern = Mathf.Clamp01(data.CellModernIce[c]);
+                    float scour = Mathf.Clamp01(-data.CellErosionDelta[c] * 6.5f);
+
+                    if (!data.CellIsLand[c])
+                    {
+                        // Highlight fjord coastal scour carved below sea level!
+                        Color baseSea = data.CellCrustType[c] == CrustType.Continental
+                            ? new Color(0.12f, 0.28f, 0.44f)
+                            : new Color(0.05f, 0.11f, 0.24f);
+                        if (scour > 0.15f)
+                            baseSea = Color.Lerp(baseSea, new Color(0.18f, 0.85f, 0.92f), scour * 0.85f);
+                        else if (paleo > 0.1f)
+                            baseSea = Color.Lerp(baseSea, new Color(0.32f, 0.56f, 0.78f), paleo * 0.5f);
+                        colors[c] = baseSea;
+                    }
+                    else if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(55, 185, 255, 255);
+                    }
+                    else
+                    {
+                        Color col = Color.Lerp(new Color(0.28f, 0.33f, 0.30f), new Color(0.42f, 0.74f, 0.95f), paleo);
+                        col = Color.Lerp(col, new Color(0.96f, 0.98f, 1.00f), modern);
+                        if (scour > 0.12f && modern < 0.5f)
+                            col = Color.Lerp(col, new Color(0.55f, 0.42f, 0.96f), scour * 0.55f);
+                        colors[c] = col;
+                    }
+                }
+                break;
+            }
+
+            case EMapViewMode.Watersheds:
+            {
+                int wsCount = Math.Max(1, data.NumWatersheds + 1);
+                Color32[] wsPalette = BuildDistinctPalette(Math.Min(256, wsCount), data.Config.Seed + 97);
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        colors[c] = new Color32(14, 38, 76, 255);
+                    }
+                    else if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(65, 190, 255, 255);
+                    }
+                    else
+                    {
+                        int ws = data.CellWatershedId[c];
+                        Color col = ws > 0 ? (Color)wsPalette[ws % wsPalette.Length] : new Color(0.35f, 0.38f, 0.36f);
+                        float elevShade = 0.82f + 0.30f * Mathf.Clamp01(data.CellElevation[c]);
+                        col *= elevShade;
+                        col.a = 1f;
+                        colors[c] = col;
+                    }
+                }
+                break;
+            }
+
             case EMapViewMode.TerrainRelief:
             default:
             {
@@ -210,11 +382,21 @@ public static class WorldMapOverlayRenderer
                             float t = Mathf.Clamp01((-e) / 0.25f);
                             col = Color.Lerp(new Color(0.22f, 0.56f, 0.76f), new Color(0.14f, 0.40f, 0.64f), t);
                         }
+                        else if (e < -0.72f)
+                        {
+                            // Deep subduction trench abyssal indigo!
+                            float t = Mathf.Clamp01((-e - 0.72f) / 0.28f);
+                            col = Color.Lerp(new Color(0.04f, 0.11f, 0.28f), new Color(0.01f, 0.03f, 0.12f), t);
+                        }
                         else
                         {
-                            float t = Mathf.Clamp01((-e - 0.15f) / 0.85f);
-                            col = Color.Lerp(new Color(0.11f, 0.30f, 0.54f), new Color(0.03f, 0.09f, 0.25f), t);
+                            float t = Mathf.Clamp01((-e - 0.15f) / 0.57f);
+                            col = Color.Lerp(new Color(0.11f, 0.30f, 0.54f), new Color(0.04f, 0.11f, 0.28f), t);
                         }
+                    }
+                    else if (data.CellIsLake[c])
+                    {
+                        col = new Color(0.20f, 0.62f, 0.92f);
                     }
                     else
                     {
@@ -229,31 +411,12 @@ public static class WorldMapOverlayRenderer
                         else
                             col = Color.Lerp(new Color(0.62f, 0.58f, 0.56f), new Color(0.96f, 0.97f, 0.99f), Mathf.Clamp01((e - 0.82f) / 0.18f));
 
-                        // Lightweight NW directional hillshade for crisp relief perception
-                        int nCount = mesh.GetCellNeighbors(c, neighbors);
-                        int limit = Math.Min(nCount, neighbors.Length);
-                        float slopeLight = 0f;
-                        Point2D p = mesh.CellSites[c];
-                        for (int i = 0; i < limit; i++)
-                        {
-                            int nb = neighbors[i];
-                            Point2D q = mesh.CellSites[nb];
-                            double dx = q.X - p.X;
-                            if (mesh.IsCylindrical)
-                            {
-                                if (dx > halfW) dx -= mesh.WorldWidth;
-                                else if (dx < -halfW) dx += mesh.WorldWidth;
-                            }
-                            double dy = q.Y - p.Y;
-                            float de = data.CellElevation[nb] - e;
-                            // Light from NW (-X, +Y)
-                            slopeLight += (float)((-dx + dy) > 0.0 ? -de : de);
-                        }
-                        if (limit > 0)
-                        {
-                            float shade = Mathf.Clamp(1.0f + (slopeLight / limit) * 1.4f, 0.78f, 1.22f);
-                            col *= shade;
-                        }
+                        // Present-day ice caps & alpine glaciers blend cleanly onto terrain relief
+                        float modernIce = data.CellModernIce[c];
+                        if (modernIce > 0.15f)
+                            col = Color.Lerp(col, new Color(0.93f, 0.96f, 1.0f), Mathf.Clamp01((modernIce - 0.15f) / 0.65f));
+
+                        col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
                     }
 
                     col.a = 1f;
@@ -264,6 +427,32 @@ public static class WorldMapOverlayRenderer
         }
 
         return colors;
+    }
+
+    private static float ComputeHillshade(DualMesh mesh, WorldMapData data, int cellId, double halfW, Span<int> neighbors)
+    {
+        float e = data.CellElevation[cellId];
+        int nCount = mesh.GetCellNeighbors(cellId, neighbors);
+        int limit = Math.Min(nCount, neighbors.Length);
+        if (limit <= 0) return 1f;
+
+        float slopeLight = 0f;
+        Point2D p = mesh.CellSites[cellId];
+        for (int i = 0; i < limit; i++)
+        {
+            int nb = neighbors[i];
+            Point2D q = mesh.CellSites[nb];
+            double dx = q.X - p.X;
+            if (mesh.IsCylindrical)
+            {
+                if (dx > halfW) dx -= mesh.WorldWidth;
+                else if (dx < -halfW) dx += mesh.WorldWidth;
+            }
+            double dy = q.Y - p.Y;
+            float de = data.CellElevation[nb] - e;
+            slopeLight += (float)((-dx + dy) > 0.0 ? -de : de);
+        }
+        return Mathf.Clamp(1.0f + (slopeLight / limit) * 1.45f, 0.76f, 1.24f);
     }
 
     /// <summary>

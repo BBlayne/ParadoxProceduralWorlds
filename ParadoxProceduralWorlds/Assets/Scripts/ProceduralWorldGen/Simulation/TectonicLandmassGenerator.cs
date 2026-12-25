@@ -23,9 +23,14 @@ namespace ProceduralWorldGen.Simulation
     {
         public static WorldMapData GenerateWorld(WorldGenerationConfig config, IDelaunayTriangulator triangulator = null)
         {
-            Point2D[] sites = GenerateSites(config);
-            DualMesh.DualMesh mesh = DualMeshBuilder.Build(sites, config.ToDualMeshBuildOptions(), triangulator);
+            DualMesh.DualMesh mesh = BuildMesh(config, triangulator);
             return GenerateOnMesh(mesh, config, triangulator);
+        }
+
+        public static DualMesh.DualMesh BuildMesh(WorldGenerationConfig config, IDelaunayTriangulator triangulator = null)
+        {
+            Point2D[] sites = GenerateSites(config);
+            return DualMeshBuilder.Build(sites, config.ToDualMeshBuildOptions(), triangulator);
         }
 
         public static WorldMapData GenerateOnMesh(
@@ -34,32 +39,56 @@ namespace ProceduralWorldGen.Simulation
             IDelaunayTriangulator triangulator = null)
         {
             var data = new WorldMapData(mesh, config);
-            var rng = new Random(config.Seed);
 
-            // 1. Hierarchical Major/Minor/Microplates with domain-warped boundaries + Euler-pole rotation
-            GenerateHierarchicalTectonicPlates(data, rng);
-            ComputeCellPlateVelocities(data);
+            // Stage 1: 3-tier plates & Euler-pole spherical drift
+            RunTectonicPlatesStage(data);
 
-            // 2. Continuous accreted multi-craton continental crust + submerged continental shelves
-            float[] baseCrustField = GenerateAccretedContinentalCrust(data, rng);
+            // Stage 2: Accreted cratons, crust-aware boundaries (with subduction barbs), ancient orogeny, hotspots, & sea-level solve
+            RunContinentsAndOrogenyStage(data, triangulator);
 
-            // 3. Classify plate boundaries using Euler velocities and per-cell crust types
-            ClassifyPlateBoundaries(data);
+            // Stage 3: Prevailing planetary wind belts & orographic rainfall (windward rain + rain shadows)
+            RunClimateAndRainfallStage(data);
 
-            // 4. Multi-epoch coarse paleo-tectonic ancient orogeny (eroded cratons & shelf ridges)
-            GenerateAncientOrogeny(data, rng, triangulator);
+            // Stage 4: Paleoclimate glaciation (fjords & glacial scour) + stream-power fluvial erosion
+            RunGlaciationAndErosionStage(data);
 
-            // 5. Stationary mantle plume hotspots & volcanic island chains
-            GenerateHotspots(data, rng);
-
-            // 6. Sum continuous tectonic + ancient + hotspot + domain-warped fBM heightfield -> exact sea-level solve
-            GenerateContinuousElevationAndSliceSeaLevel(data, baseCrustField);
-
-            // 7. Connected-component landmass classification (Continents, Major Islands, Islands, Islets),
-            //    coastlines, signed coast distances, and latitude/altitude climate
-            ClassifyLandmassesAndFinalizeClimate(data);
+            // Stage 5: Final Priority-Flood lakes, Voronoi-edge rivers, watersheds, riparian moisture, & biomes
+            RunHydrologyAndBiomesStage(data);
 
             return data;
+        }
+
+        public static void RunTectonicPlatesStage(WorldMapData data)
+        {
+            var rng = new Random(data.Config.Seed);
+            GenerateHierarchicalTectonicPlates(data, rng);
+            ComputeCellPlateVelocities(data);
+        }
+
+        public static void RunContinentsAndOrogenyStage(WorldMapData data, IDelaunayTriangulator triangulator = null)
+        {
+            var rng = new Random(unchecked(data.Config.Seed * 16777619 + 101));
+            float[] baseCrustField = GenerateAccretedContinentalCrust(data, rng);
+            ClassifyPlateBoundaries(data, baseCrustField);
+            GenerateAncientOrogeny(data, rng, triangulator);
+            GenerateHotspots(data, rng);
+            GenerateContinuousElevationAndSliceSeaLevel(data, baseCrustField);
+            RefreshLandmassesCoastlinesAndClimate(data);
+        }
+
+        public static void RunClimateAndRainfallStage(WorldMapData data)
+        {
+            ClimateAndHydrologySimulator.RunClimateAndRainfall(data);
+        }
+
+        public static void RunGlaciationAndErosionStage(WorldMapData data)
+        {
+            ClimateAndHydrologySimulator.RunGlaciationAndErosion(data);
+        }
+
+        public static void RunHydrologyAndBiomesStage(WorldMapData data)
+        {
+            ClimateAndHydrologySimulator.RunHydrologyAndBiomes(data);
         }
 
         private static Point2D[] GenerateSites(WorldGenerationConfig config)
@@ -786,7 +815,7 @@ namespace ProceduralWorldGen.Simulation
 
         #region 3. Crust-Aware Plate Boundary Classification
 
-        private static void ClassifyPlateBoundaries(WorldMapData data)
+        private static void ClassifyPlateBoundaries(WorldMapData data, float[] baseCrustField)
         {
             DualMesh.DualMesh mesh = data.Mesh;
             int numEdges = mesh.NumEdges;
@@ -802,6 +831,7 @@ namespace ProceduralWorldGen.Simulation
                 {
                     data.EdgePlateBoundary[edgeId] = PlateBoundaryType.None;
                     data.EdgeBoundaryStress[edgeId] = 0f;
+                    data.EdgeOverridingCell[edgeId] = -1;
                     continue;
                 }
 
@@ -827,22 +857,38 @@ namespace ProceduralWorldGen.Simulation
                 double shear = Math.Abs(rvx * ny - rvy * nx);
 
                 data.EdgeBoundaryStress[edgeId] = (float)convergence;
+                data.EdgeOverridingCell[edgeId] = -1;
 
-                bool contA = data.CellCrustType[cA] == CrustType.Continental;
-                bool contB = data.CellCrustType[cB] == CrustType.Continental;
+                // Treat deep submerged outer-shelf margins on dominantly oceanic plates as subducting oceanic lithosphere
+                // so Andes/Cascades-style coastal subduction zones aren't misclassified as Cont-Cont collision!
+                bool coreContA = data.CellCrustType[cA] == CrustType.Continental &&
+                                 (baseCrustField[cA] > -0.02f || data.Plates[pA].DominantCrust == CrustType.Continental);
+                bool coreContB = data.CellCrustType[cB] == CrustType.Continental &&
+                                 (baseCrustField[cB] > -0.02f || data.Plates[pB].DominantCrust == CrustType.Continental);
 
-                if (convergence > 0.16 && convergence >= shear * 0.52)
+                if (convergence > 0.14 && convergence >= shear * 0.48)
                 {
-                    if (contA && contB)
+                    if (coreContA && coreContB)
+                    {
                         data.EdgePlateBoundary[edgeId] = PlateBoundaryType.ConvergentCollision;
-                    else if (contA != contB)
+                    }
+                    else if (coreContA != coreContB)
+                    {
                         data.EdgePlateBoundary[edgeId] = PlateBoundaryType.ConvergentSubduction;
+                        // Buoyant continental crust always overrides dense subducting oceanic lithosphere
+                        data.EdgeOverridingCell[edgeId] = coreContA ? cA : cB;
+                    }
                     else
+                    {
                         data.EdgePlateBoundary[edgeId] = PlateBoundaryType.ConvergentOceanicArc;
+                        // Slower/younger oceanic plate overrides the faster/denser subducting slab
+                        bool aOverriding = data.Plates[pA].Speed <= data.Plates[pB].Speed;
+                        data.EdgeOverridingCell[edgeId] = aOverriding ? cA : cB;
+                    }
                 }
-                else if (convergence < -0.16 && -convergence >= shear * 0.52)
+                else if (convergence < -0.15 && -convergence >= shear * 0.50)
                 {
-                    data.EdgePlateBoundary[edgeId] = (contA && contB)
+                    data.EdgePlateBoundary[edgeId] = (coreContA && coreContB)
                         ? PlateBoundaryType.DivergentRift
                         : PlateBoundaryType.DivergentRidge;
                 }
@@ -1176,16 +1222,17 @@ namespace ProceduralWorldGen.Simulation
                         break;
 
                     case PlateBoundaryType.ConvergentSubduction:
-                        // Ocean-Cont subduction (Andes/Cascades): cordillera on continental side, deep trench on oceanic side
-                        if (data.CellCrustType[cA] == CrustType.Continental)
+                        // Ocean-Cont subduction (Andes/Cascades): cordillera on overriding continental side, deep trench on subducting side
+                        if (data.EdgeOverridingCell[edgeId] == cA ||
+                            (data.EdgeOverridingCell[edgeId] < 0 && data.CellCrustType[cA] == CrustType.Continental))
                         {
-                            deltaA = stress * 0.84f;
-                            deltaB = -stress * 0.48f;
+                            deltaA = stress * 0.88f;
+                            deltaB = -stress * 0.56f;
                         }
                         else
                         {
-                            deltaA = -stress * 0.48f;
-                            deltaB = stress * 0.84f;
+                            deltaA = -stress * 0.56f;
+                            deltaB = stress * 0.88f;
                         }
                         break;
 
@@ -1193,12 +1240,14 @@ namespace ProceduralWorldGen.Simulation
                     {
                         // Ocean-Ocean subduction (Japan / Indonesia / Aleutians / Lesser Antilles):
                         // Deep trench right on the subducting side, volcanic island arc offset behind the trench on overriding plate!
-                        bool aOverriding = data.Plates[pA].Speed <= data.Plates[pB].Speed;
+                        bool aOverriding = data.EdgeOverridingCell[edgeId] >= 0
+                            ? data.EdgeOverridingCell[edgeId] == cA
+                            : data.Plates[pA].Speed <= data.Plates[pB].Speed;
                         int overrideCell = aOverriding ? cA : cB;
                         int subductCell = aOverriding ? cB : cA;
 
-                        if (aOverriding) deltaB = -stress * 0.50f;
-                        else deltaA = -stress * 0.50f;
+                        if (aOverriding) deltaB = -stress * 0.58f;
+                        else deltaA = -stress * 0.58f;
 
                         // Along-arc periodic noise breaks the volcanic arc into realistic elongated islands rather than a solid wall
                         Point2D ovPt = mesh.CellSites[overrideCell];
@@ -1417,7 +1466,7 @@ namespace ProceduralWorldGen.Simulation
 
         #region 7. Connected-Component Landmass & Island Classification + Coastlines + Climate
 
-        private static void ClassifyLandmassesAndFinalizeClimate(WorldMapData data)
+        internal static void RefreshLandmassesCoastlinesAndClimate(WorldMapData data)
         {
             DualMesh.DualMesh mesh = data.Mesh;
             int numCells = mesh.NumCells;
@@ -1786,7 +1835,7 @@ namespace ProceduralWorldGen.Simulation
             return (float)(total / norm);
         }
 
-        private static double PeriodicValueNoise2D(double x, double y, int periodX, int seed)
+        internal static double PeriodicValueNoise2D(double x, double y, int periodX, int seed)
         {
             int x0 = (int)Math.Floor(x);
             int y0 = (int)Math.Floor(y);

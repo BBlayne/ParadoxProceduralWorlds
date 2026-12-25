@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
 using TMPro;
@@ -15,8 +16,20 @@ using TMesh = TriangleNet.Mesh;
 #endif
 public static partial class WorldEvents
 {
+    public static Action OnWorldGenerationStarted;
+    public static Action<float, string, string> OnWorldGenerationProgress;
     public static Action OnWorldMapGenerationFinished;
     public static Action<int> OnMapCellSelected;
+
+    public static void BroadcastWorldGenerationStarted()
+    {
+        OnWorldGenerationStarted?.Invoke();
+    }
+
+    public static void BroadcastWorldGenerationProgress(float progress01, string stageTitle, string stageDetail)
+    {
+        OnWorldGenerationProgress?.Invoke(progress01, stageTitle, stageDetail);
+    }
 
     public static void BroadcastWorldMapGenerationFinished()
     {
@@ -91,6 +104,8 @@ public partial class WorldGenerator : MonoBehaviour
 
 	public long LastGenerationMs { get; private set; }
 	public int SelectedCellId { get; private set; } = -1;
+	public bool IsGenerating { get; private set; }
+	private Coroutine _generationCoroutine;
 
 	struct Edge
 	{
@@ -145,6 +160,17 @@ public partial class WorldGenerator : MonoBehaviour
 
 	[Range(0.1f, 1.0f)]
 	public float WorldLandmassPercentage = 0.30f;
+	[Range(0f, 1f)]
+	public float CoastlineRoughness = 0.68f;
+	[Range(0f, 1f)]
+	public float IslandArcStrength = 0.75f;
+	[Range(0f, 1f)]
+	public float RainfallIntensity = 0.68f;
+	[Range(0f, 1f)]
+	public float FluvialErosionStrength = 0.60f;
+	[Range(0f, 1f)]
+	public float GlaciationIntensity = 0.62f;
+	public bool ShowLiveGenerationStages = true;
 	public bool bIsRandomFloodFill = false;
 	public bool bOutputDebugMaps = false;
 
@@ -217,6 +243,11 @@ public partial class WorldGenerator : MonoBehaviour
 		NumberOfTectonicPlates = defaultCfg.NumTectonicPlates;
 		NumberOfContinents = defaultCfg.NumContinents;
 		WorldLandmassPercentage = defaultCfg.LandToWaterRatio;
+		CoastlineRoughness = defaultCfg.CoastlineRoughness;
+		IslandArcStrength = defaultCfg.IslandArcStrength;
+		RainfallIntensity = defaultCfg.RainfallIntensity;
+		FluvialErosionStrength = defaultCfg.FluvialErosionStrength;
+		GlaciationIntensity = defaultCfg.GlaciationIntensity;
 		Preset = WorldPreset.EarthLike;
 		MapViewMode = EMapViewMode.TerrainRelief;
 		OverlayOptions = MapOverlayOptions.Default;
@@ -281,6 +312,135 @@ public partial class WorldGenerator : MonoBehaviour
 
 	public void GenerateWorldWithConfig(WorldGenerationConfig config)
 	{
+		if (_generationCoroutine != null)
+		{
+			StopCoroutine(_generationCoroutine);
+			_generationCoroutine = null;
+		}
+
+		if (ShowLiveGenerationStages && Application.isPlaying)
+		{
+			_generationCoroutine = StartCoroutine(GenerateWorldStagedCoroutine(config));
+		}
+		else
+		{
+			GenerateWorldWithConfigSync(config);
+		}
+	}
+
+	private IEnumerator GenerateWorldStagedCoroutine(WorldGenerationConfig config)
+	{
+		IsGenerating = true;
+		WorldEvents.BroadcastWorldGenerationStarted();
+
+		if (CurrentWorld == null)
+			CurrentWorld = new World();
+
+		int mapWidth = Mathf.Max(256, (int)config.WorldWidth);
+		int mapHeight = Mathf.Max(256, (int)config.WorldHeight);
+		_lastRenderSize = new Vector2Int(mapWidth, mapHeight);
+
+		if (mapDisplay != null)
+			mapDisplay.UpdateMapDisplayRatio(mapWidth, mapHeight);
+
+		EnsureVectorMapRenderer();
+		ClearSelection();
+
+		var totalSw = Stopwatch.StartNew();
+		var bgTriangulator = new DelaunatorTriangulator();
+
+		// Stage 1: Dual Mesh Triangulation & Cylindrical Seam Welding
+		WorldEvents.BroadcastWorldGenerationProgress(0.08f, "Stage 1/6 — Dual Mesh", $"Triangulating {config.TargetNumCells:N0} Voronoi-Delaunay cells...");
+		yield return null;
+
+		DualMesh mesh = null;
+		var tMesh = Task.Run(() => TectonicLandmassGenerator.BuildMesh(config, bgTriangulator));
+		while (!tMesh.IsCompleted) yield return null;
+		if (tMesh.IsFaulted)
+		{
+			IsGenerating = false;
+			Debug.LogException(tMesh.Exception);
+			WorldEvents.BroadcastWorldMapGenerationFinished();
+			yield break;
+		}
+		mesh = tMesh.Result;
+
+		if (_cachedFilledMesh != null) Destroy(_cachedFilledMesh);
+		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, duplicateSeamCells: mesh.IsCylindrical);
+		var worldData = new WorldMapData(mesh, config);
+		CurrentWorld.worldData = worldData;
+
+		// Preview raw dual-mesh grid
+		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.CrustType));
+		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowCellWireframe = mesh.NumCells <= 25000 });
+		yield return WaitBriefStagePreview(0.06f);
+
+		// Stage 2: 3-Tier Tectonic Plates & Spherical Euler-Pole Drift
+		WorldEvents.BroadcastWorldGenerationProgress(0.26f, "Stage 2/6 — Tectonic Plates", $"Forming {config.NumTectonicPlates} Major/Minor/Microplates & Euler drift...");
+		var tPlates = Task.Run(() => TectonicLandmassGenerator.RunTectonicPlatesStage(worldData));
+		while (!tPlates.IsCompleted) yield return null;
+		if (tPlates.IsFaulted) { Debug.LogException(tPlates.Exception); IsGenerating = false; yield break; }
+
+		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.TectonicPlates));
+		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowPlateArrows = true });
+		yield return WaitBriefStagePreview(0.12f);
+
+		// Stage 3: Accreted Continents, Subduction Zones, Ancient Cratons & Hotspots
+		WorldEvents.BroadcastWorldGenerationProgress(0.48f, "Stage 3/6 — Continents & Orogeny", "Accreting cratons, subduction arcs, trenches & hotspots...");
+		var tCont = Task.Run(() => TectonicLandmassGenerator.RunContinentsAndOrogenyStage(worldData, bgTriangulator));
+		while (!tCont.IsCompleted) yield return null;
+		if (tCont.IsFaulted) { Debug.LogException(tCont.Exception); IsGenerating = false; yield break; }
+
+		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.TerrainRelief));
+		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowPlateBoundaries = true, ShowHotspots = true, ShowAncientSutures = true });
+		yield return WaitBriefStagePreview(0.14f);
+
+		// Stage 4: Prevailing Planetary Wind Belts & Orographic Rainfall
+		WorldEvents.BroadcastWorldGenerationProgress(0.66f, "Stage 4/6 — Winds & Rainfall", "Advecting ocean moisture & carving mountain rain shadows...");
+		var tRain = Task.Run(() => TectonicLandmassGenerator.RunClimateAndRainfallStage(worldData));
+		while (!tRain.IsCompleted) yield return null;
+		if (tRain.IsFaulted) { Debug.LogException(tRain.Exception); IsGenerating = false; yield break; }
+
+		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.Rainfall));
+		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowWindArrows = true });
+		yield return WaitBriefStagePreview(0.14f);
+
+		// Stage 5: Paleoclimate Glaciation (Fjords & Scour) + Fluvial Erosion
+		WorldEvents.BroadcastWorldGenerationProgress(0.82f, "Stage 5/6 — Glaciers & Erosion", "Carving Pleistocene fjords, glacial basins & river valleys...");
+		var tErode = Task.Run(() => TectonicLandmassGenerator.RunGlaciationAndErosionStage(worldData));
+		while (!tErode.IsCompleted) yield return null;
+		if (tErode.IsFaulted) { Debug.LogException(tErode.Exception); IsGenerating = false; yield break; }
+
+		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.Glaciation));
+		_vectorMapRenderer.SetOverlays(worldData, default);
+		yield return WaitBriefStagePreview(0.14f);
+
+		// Stage 6: Final Priority-Flood Rivers, Lakes, Watersheds & Biomes
+		WorldEvents.BroadcastWorldGenerationProgress(0.95f, "Stage 6/6 — Rivers & Biomes", "Routing Voronoi-edge rivers, inland lakes & biomes...");
+		var tHydro = Task.Run(() => TectonicLandmassGenerator.RunHydrologyAndBiomesStage(worldData));
+		while (!tHydro.IsCompleted) yield return null;
+		if (tHydro.IsFaulted) { Debug.LogException(tHydro.Exception); IsGenerating = false; yield break; }
+
+		totalSw.Stop();
+		LastGenerationMs = totalSw.ElapsedMilliseconds;
+
+		FinalizeRenderedWorld(worldData, config, bgTriangulator.Name);
+
+		WorldEvents.BroadcastWorldGenerationProgress(1.0f, "World Ready!", $"Generated {mesh.NumCells:N0} cells in {LastGenerationMs} ms");
+		IsGenerating = false;
+		_generationCoroutine = null;
+		WorldEvents.BroadcastWorldMapGenerationFinished();
+	}
+
+	private static IEnumerator WaitBriefStagePreview(float seconds)
+	{
+		float end = Time.unscaledTime + seconds;
+		while (Time.unscaledTime < end)
+			yield return null;
+	}
+
+	public void GenerateWorldWithConfigSync(WorldGenerationConfig config)
+	{
 		if (CurrentWorld == null)
 			CurrentWorld = new World();
 
@@ -312,12 +472,19 @@ public partial class WorldGenerator : MonoBehaviour
 		sw.Stop();
 		LastGenerationMs = sw.ElapsedMilliseconds;
 
+		CurrentWorld.worldData = worldData;
+		FinalizeRenderedWorld(worldData, config, triangulator.Name);
+		WorldEvents.BroadcastWorldMapGenerationFinished();
+	}
+
+	private void FinalizeRenderedWorld(WorldMapData worldData, WorldGenerationConfig config, string triangulatorName)
+	{
+		DualMesh mesh = worldData.Mesh;
 		Debug.Log(
 			$"[WorldGenerator] Generated {mesh.NumCells} cells, {mesh.NumTriangles} tris, {mesh.NumEdges} edges " +
-			$"({config.Preset}, {(mesh.IsCylindrical ? "Cylindrical" : "Planar")}, {triangulator.Name}) in {LastGenerationMs} ms | " +
-			$"Land={worldData.ComputeActualLandFraction() * 100f:F1}% | Plates={worldData.NumPlates} | Hotspots={worldData.NumHotspots}");
-
-		CurrentWorld.worldData = worldData;
+			$"({config.Preset}, {(mesh.IsCylindrical ? "Cylindrical" : "Planar")}, {triangulatorName}) in {LastGenerationMs} ms | " +
+			$"Land={worldData.ComputeActualLandFraction() * 100f:F1}% | Plates={worldData.NumPlates} | " +
+			$"Rivers={worldData.NumRiverEdges} edges | Lakes={worldData.NumLakes}");
 
 		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
 		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
@@ -339,8 +506,6 @@ public partial class WorldGenerator : MonoBehaviour
 			}
 			Destroy(paletteTex);
 		}
-
-		WorldEvents.BroadcastWorldMapGenerationFinished();
 	}
 
 	/// <summary>Updates the live GPU vector map's cell palette texture instantaneously without rebuilding geometry.</summary>

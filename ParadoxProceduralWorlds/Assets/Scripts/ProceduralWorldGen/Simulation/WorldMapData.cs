@@ -25,6 +25,35 @@ namespace ProceduralWorldGen.Simulation
         Islet = 4
     }
 
+    public enum BiomeType : byte
+    {
+        Ocean = 0,
+        Lake = 1,
+        IceCap = 2,
+        Tundra = 3,
+        BorealForest = 4,
+        ColdSteppe = 5,
+        TemperateRainforest = 6,
+        TemperateForest = 7,
+        TemperateGrassland = 8,
+        Mediterranean = 9,
+        Desert = 10,
+        Savanna = 11,
+        TropicalDryForest = 12,
+        TropicalRainforest = 13,
+        AlpineMountain = 14
+    }
+
+    public enum WorldGenerationStage
+    {
+        DualMesh,
+        TectonicPlates,
+        ContinentsAndOrogeny,
+        ClimateAndRainfall,
+        GlaciationAndErosion,
+        HydrologyAndBiomes
+    }
+
     public enum PlateBoundaryType : byte
     {
         None = 0,
@@ -113,6 +142,10 @@ namespace ProceduralWorldGen.Simulation
         public int NumContinents { get; internal set; }
         public int NumMajorIslands { get; internal set; }
         public int NumSmallIslands { get; internal set; }
+        public int NumLakes { get; internal set; }
+        public int NumWatersheds { get; internal set; }
+        public int NumRiverEdges { get; internal set; }
+        public float MaxRiverFlux { get; internal set; }
         /// <summary>Landmass / Continent ID of the major "Eurasia" landmass when using Eurasia/Megacontinent modes (0 if none).</summary>
         public int MajorContinentId { get; internal set; }
 
@@ -125,18 +158,30 @@ namespace ProceduralWorldGen.Simulation
         public int[] CellContinentId { get; }
         public LandmassCategory[] CellLandmassCategory { get; }
         public bool[] CellIsLand { get; }
+        public bool[] CellIsLake { get; }
         public int[] CellCoastDistance { get; }
         public float[] CellElevation { get; }
+        public float[] CellErosionDelta { get; }
         public float[] CellAncientOrogeny { get; }
         public float[] CellHotspotIntensity { get; }
         public float[] CellLatitude { get; }
         public float[] CellTemperature { get; }
+        public float[] CellWindX { get; }
+        public float[] CellWindY { get; }
+        public float[] CellRainfall { get; }
         public float[] CellMoisture { get; }
+        public float[] CellPaleoIce { get; }
+        public float[] CellModernIce { get; }
+        public float[] CellRiverFlux { get; }
+        public int[] CellFlowDownstream { get; }
+        public int[] CellWatershedId { get; }
         public byte[] CellBiomeId { get; }
 
         // Per-edge layers (length = Mesh.NumEdges)
         public PlateBoundaryType[] EdgePlateBoundary { get; }
         public float[] EdgeBoundaryStress { get; }
+        /// <summary>For subduction boundaries, the cell ID on the overriding plate (used to orient subduction barbs); -1 otherwise.</summary>
+        public int[] EdgeOverridingCell { get; }
         public bool[] EdgeIsAncientSuture { get; }
         public bool[] EdgeIsCoastline { get; }
         public float[] EdgeRiverFlux { get; }
@@ -171,17 +216,28 @@ namespace ProceduralWorldGen.Simulation
             CellContinentId = new int[numCells];
             CellLandmassCategory = new LandmassCategory[numCells];
             CellIsLand = new bool[numCells];
+            CellIsLake = new bool[numCells];
             CellCoastDistance = new int[numCells];
             CellElevation = new float[numCells];
+            CellErosionDelta = new float[numCells];
             CellAncientOrogeny = new float[numCells];
             CellHotspotIntensity = new float[numCells];
             CellLatitude = new float[numCells];
             CellTemperature = new float[numCells];
+            CellWindX = new float[numCells];
+            CellWindY = new float[numCells];
+            CellRainfall = new float[numCells];
             CellMoisture = new float[numCells];
+            CellPaleoIce = new float[numCells];
+            CellModernIce = new float[numCells];
+            CellRiverFlux = new float[numCells];
+            CellFlowDownstream = new int[numCells];
+            CellWatershedId = new int[numCells];
             CellBiomeId = new byte[numCells];
 
             EdgePlateBoundary = new PlateBoundaryType[numEdges];
             EdgeBoundaryStress = new float[numEdges];
+            EdgeOverridingCell = new int[numEdges];
             EdgeIsAncientSuture = new bool[numEdges];
             EdgeIsCoastline = new bool[numEdges];
             EdgeRiverFlux = new float[numEdges];
@@ -194,6 +250,11 @@ namespace ProceduralWorldGen.Simulation
                 CellContinentId[i] = OceanContinentId;
                 CellCrustType[i] = CrustType.Oceanic;
                 CellLandmassCategory[i] = LandmassCategory.Ocean;
+                CellFlowDownstream[i] = -1;
+            }
+            for (int e = 0; e < numEdges; e++)
+            {
+                EdgeOverridingCell[e] = -1;
             }
         }
 
