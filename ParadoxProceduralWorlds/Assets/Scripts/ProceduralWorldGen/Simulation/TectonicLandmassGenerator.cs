@@ -1643,7 +1643,7 @@ namespace ProceduralWorldGen.Simulation
             {
                 float lat = (float)((mesh.CellSites[c].Y / mesh.WorldHeight) * 2.0 - 1.0);
                 data.CellLatitude[c] = lat;
-                float latTemp = 1.0f - Math.Abs(lat);
+                float latTemp = Clamp01(1.0f - (float)Math.Pow(Math.Abs(lat), 1.15));
                 float altitudeCooling = data.CellIsLand[c] ? Math.Max(0f, data.CellElevation[c]) * 0.48f : 0f;
                 data.CellTemperature[c] = Clamp01(latTemp - altitudeCooling);
             }

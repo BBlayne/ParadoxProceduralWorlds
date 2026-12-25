@@ -479,7 +479,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
         string biomeHex = WorldMapOverlayRenderer.ColorToHex(WorldMapOverlayRenderer.GetBiomeColor(biome));
         string surfaceText = data.CellIsLake[cellId]
             ? "<b><color=#48C0FF>Lake</color></b>"
-            : (data.CellIsLand[cellId] ? "Land" : "Ocean");
+            : (data.CellIsLand[cellId]
+                ? "Land"
+                : (data.CellModernIce[cellId] >= 0.35f ? "<b><color=#D6ECFF>Ocean (Sea Ice)</color></b>" : "Ocean"));
 
         var sb = new StringBuilder();
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");

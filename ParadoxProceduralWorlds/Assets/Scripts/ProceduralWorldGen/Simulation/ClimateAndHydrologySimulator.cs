@@ -32,7 +32,9 @@ namespace ProceduralWorldGen.Simulation
                 float absLat = Math.Abs(lat);
                 float signLat = lat >= 0f ? 1f : -1f;
 
-                float latTemp = 1.0f - absLat;
+                // Earth-like insolation curve: warm tropics (0..32 deg), broad temperate (33..56 deg),
+                // boreal (56..71 deg), tundra/polar ice (>72 deg)
+                float latTemp = Clamp01(1.0f - (float)Math.Pow(absLat, 1.15));
                 float altCooling = data.CellIsLand[c] ? Math.Max(0f, data.CellElevation[c]) * 0.48f : 0f;
                 data.CellTemperature[c] = Clamp01(latTemp - altCooling);
 
@@ -55,31 +57,55 @@ namespace ProceduralWorldGen.Simulation
                 }
             }
 
-            // 2. Iterative upwind atmospheric vapor advection + orographic precipitation
+            // 2. O(N) longitude bucket ordering so alternating Gauss-Seidel sweeps carry moisture
+            //    all the way across Eurasia-scale continents in 8 sweeps regardless of cell count (10k..100k)!
+            const int numBuckets = 256;
+            var bucketCount = new int[numBuckets];
+            var cellBucket = new int[numCells];
+            double invW = numBuckets / Math.Max(1.0, mesh.WorldWidth);
+            for (int c = 0; c < numCells; c++)
+            {
+                int b = (int)(mesh.CellSites[c].X * invW);
+                if (b < 0) b = 0;
+                else if (b >= numBuckets) b = numBuckets - 1;
+                cellBucket[c] = b;
+                bucketCount[b]++;
+            }
+
+            var bucketStart = new int[numBuckets + 1];
+            for (int b = 0; b < numBuckets; b++)
+                bucketStart[b + 1] = bucketStart[b] + bucketCount[b];
+
+            var bucketCursor = new int[numBuckets];
+            Array.Copy(bucketStart, bucketCursor, numBuckets);
+            var westToEastOrder = new int[numCells];
+            for (int c = 0; c < numCells; c++)
+                westToEastOrder[bucketCursor[cellBucket[c]]++] = c;
+
+            // Scale per-hop flat-land decay by physical world distance so 10k, 50k, and 100k maps produce identical climates!
+            double aspect = mesh.WorldWidth / Math.Max(1.0, mesh.WorldHeight);
+            float gridCols = (float)Math.Sqrt(Math.Max(100.0, numCells * aspect));
+            float hopScale = Math.Min(1.5f, 140.0f / Math.Max(60.0f, gridCols));
+
             var vapor = new float[numCells];
-            var vaporNext = new float[numCells];
-            var precipAccum = new float[numCells];
+            var oroLiftAccum = new float[numCells];
 
             for (int c = 0; c < numCells; c++)
             {
-                if (!data.CellIsLand[c])
-                {
-                    // Warm tropical oceans evaporate far more moisture than frigid polar oceans
-                    vapor[c] = 0.36f + 0.64f * data.CellTemperature[c];
-                }
-                else
-                {
-                    vapor[c] = 0.14f;
-                }
+                vapor[c] = !data.CellIsLand[c]
+                    ? (0.44f + 0.56f * data.CellTemperature[c])
+                    : 0.45f;
             }
 
-            int sweepCount = Math.Max(22, Math.Min(38, (int)Math.Round(Math.Sqrt(numCells / 2000.0) * 6.5)));
-            float rainScale = 0.35f + Clamp01(data.Config.RainfallIntensity) * 1.15f;
-
-            for (int iter = 0; iter < sweepCount; iter++)
+            const int totalSweeps = 8; // 4 full W->E + 4 full E->W passes -> multiple globe revolutions
+            for (int sweep = 0; sweep < totalSweeps; sweep++)
             {
-                for (int c = 0; c < numCells; c++)
+                bool reverse = (sweep & 1) == 1;
+                bool recordSteady = sweep >= totalSweeps - 2;
+
+                for (int idx = 0; idx < numCells; idx++)
                 {
+                    int c = westToEastOrder[reverse ? (numCells - 1 - idx) : idx];
                     Point2D pt = mesh.CellSites[c];
                     float wx = data.CellWindX[c];
                     float wy = data.CellWindY[c];
@@ -120,14 +146,14 @@ namespace ProceduralWorldGen.Simulation
 
                     float avgNbVapor = limit > 0 ? diffVaporSum / limit : vapor[c];
                     float incoming = upwindWeight > 1e-4f
-                        ? (upwindVaporSum / upwindWeight) * 0.86f + avgNbVapor * 0.14f
+                        ? (upwindVaporSum / upwindWeight) * 0.85f + avgNbVapor * 0.15f
                         : avgNbVapor;
 
                     if (!data.CellIsLand[c])
                     {
-                        float oceanEvap = 0.36f + 0.64f * data.CellTemperature[c];
-                        vaporNext[c] = incoming * 0.45f + oceanEvap * 0.55f;
-                        precipAccum[c] += incoming * 0.035f;
+                        // Oceans continuously recharge atmospheric vapor proportional to sea surface temperature
+                        float oceanEvap = 0.44f + 0.56f * data.CellTemperature[c];
+                        vapor[c] = incoming * 0.35f + oceanEvap * 0.65f;
                     }
                     else
                     {
@@ -136,46 +162,30 @@ namespace ProceduralWorldGen.Simulation
                         float prevElev = upwindWeight > 1e-4f ? (upwindElevSum / upwindWeight) : curElev;
                         float uphill = Math.Max(0f, curElev - prevElev);
 
-                        // Equatorial ITCZ convective belt + mid-latitude storm tracks + subtropical high-pressure dry belt (~28 deg)
-                        float itcz = (float)Math.Exp(-Math.Pow(absLat / 0.17, 2.0));
-                        float stormTrack = (float)Math.Exp(-Math.Pow((absLat - 0.54) / 0.16, 2.0));
-                        float subtropDry = (float)Math.Exp(-Math.Pow((absLat - 0.30) / 0.11, 2.0));
+                        // Subtropical descending dry belt (~20..34 deg latitude -> Sahara/Arabia/Outback)
+                        float subtropDry = (float)Math.Exp(-Math.Pow((absLat - 0.30) / 0.105, 2.0));
 
-                        float convectiveRate = 0.032f + 0.068f * itcz + 0.036f * stormTrack - 0.020f * subtropDry;
-                        convectiveRate = Math.Max(0.010f, convectiveRate);
+                        // Resolution-invariant flat-land decay with evapotranspiration recycling over green lowlands
+                        float flatLoss = (0.011f + 0.016f * subtropDry) * hopScale;
 
-                        // Strong orographic condensation on windward mountain slopes -> depletes moisture behind ridge (rain shadow!)
-                        float orographicRate = Math.Min(0.68f, uphill * 5.8f + Math.Max(0f, curElev - 0.35f) * 0.14f);
-                        float totalRate = Math.Min(0.78f, convectiveRate + orographicRate);
+                        // Orographic condensation on windward slopes: cumulative uphill matches total ridge height
+                        // regardless of cell resolution, creating genuine leeward rain shadows!
+                        float oroLoss = Math.Min(0.48f, uphill * 2.35f + Math.Max(0f, curElev - 0.45f) * 0.055f * hopScale);
 
-                        float rainout = incoming * totalRate;
-                        precipAccum[c] += rainout;
+                        float nextVapor = incoming * Math.Max(0.25f, 1.0f - flatLoss - oroLoss);
+                        vapor[c] = Math.Max(0.02f, nextVapor);
 
-                        // Leeward air retains only the moisture not wrung out over the ridge
-                        vaporNext[c] = Math.Max(0.01f, incoming - rainout * 0.94f);
+                        if (recordSteady)
+                        {
+                            oroLiftAccum[c] += incoming * Math.Min(0.45f, uphill * 3.2f);
+                        }
                     }
                 }
-
-                // Swap buffers
-                float[] tmp = vapor;
-                vapor = vaporNext;
-                vaporNext = tmp;
             }
 
-            // Normalize land rainfall smoothly to [0..1] using 94th percentile so extremes don't crush contrast
-            var landPrecip = new List<float>(numCells / 2);
-            for (int c = 0; c < numCells; c++)
-            {
-                if (data.CellIsLand[c])
-                    landPrecip.Add(precipAccum[c]);
-            }
-
-            float normPeak = 1.0f;
-            if (landPrecip.Count > 16)
-            {
-                landPrecip.Sort();
-                normPeak = Math.Max(1e-4f, landPrecip[(int)(landPrecip.Count * 0.94f)]);
-            }
+            // 3. Convert steady-state atmospheric vapor + planetary circulation belts + orographic lift into CellRainfall [0..1]
+            float rainScale = 0.40f + Clamp01(data.Config.RainfallIntensity) * 0.90f;
+            int climateNoiseSeed = data.Config.Seed + 41117;
 
             for (int c = 0; c < numCells; c++)
             {
@@ -183,15 +193,37 @@ namespace ProceduralWorldGen.Simulation
                 {
                     data.CellRainfall[c] = Clamp01(0.45f + 0.45f * data.CellTemperature[c]);
                     data.CellMoisture[c] = 1.0f;
+                    continue;
                 }
-                else
-                {
-                    float raw = (precipAccum[c] / normPeak) * rainScale;
-                    // Gentle power curve preserves subtle arid vs semi-arid vs humid gradients
-                    float rf = Clamp01((float)Math.Pow(Math.Max(0f, raw), 0.78));
-                    data.CellRainfall[c] = rf;
-                    data.CellMoisture[c] = rf;
-                }
+
+                float absLat = Math.Abs(data.CellLatitude[c]);
+                Point2D pt = mesh.CellSites[c];
+                // Subtle regional monsoon / storm-track variation so climate belts look organic rather than ruler-straight
+                float beltNoise = (float)TectonicLandmassGenerator.PeriodicValueNoise2D(
+                    (pt.X / mesh.WorldWidth) * 6.0,
+                    (pt.Y / mesh.WorldHeight) * 4.0,
+                    6,
+                    climateNoiseSeed);
+                float adjLat = Clamp01(absLat + (beltNoise - 0.5f) * 0.08f);
+
+                // Planetary precipitation belts:
+                // - Equatorial ITCZ rainforest belt (0..16 deg)
+                // - Subtropical high-pressure desert belt (22..34 deg)
+                // - Mid-latitude cyclonic storm tracks (44..64 deg -> lush temperate & boreal belts!)
+                float itcz = (float)Math.Exp(-Math.Pow(adjLat / 0.16, 2.0));
+                float subtropDry = (float)Math.Exp(-Math.Pow((adjLat - 0.30) / 0.10, 2.0));
+                float stormTrack = (float)Math.Exp(-Math.Pow((adjLat - 0.56) / 0.17, 2.0));
+
+                float beltMultiplier = 0.66f + 0.46f * itcz + 0.34f * stormTrack - 0.46f * subtropDry;
+                beltMultiplier = Math.Max(0.14f, beltMultiplier);
+
+                float steadyVapor = Clamp01(vapor[c]);
+                float oroBonus = Math.Min(0.45f, oroLiftAccum[c] * 1.15f);
+
+                float rawRain = (steadyVapor * beltMultiplier + oroBonus) * rainScale;
+                float rf = Clamp01((float)Math.Pow(Math.Max(0f, rawRain), 0.92));
+                data.CellRainfall[c] = rf;
+                data.CellMoisture[c] = rf;
             }
         }
 
@@ -233,13 +265,31 @@ namespace ProceduralWorldGen.Simulation
             float glacStrength = Clamp01(data.Config.GlaciationIntensity);
             Span<int> neighbors = stackalloc int[64];
 
-            // Present-day permanent ice caps & alpine snowcaps
+            // Present-day permanent land ice sheets (Greenland/Antarctica ~70-75 deg+), alpine glaciers,
+            // AND organic Arctic/Antarctic polar sea-ice pack over freezing high-latitude oceans (~76-90 deg)!
+            int seaIceSeed = data.Config.Seed + 51827;
+            float seaIceEdgeLat = 0.89f - glacStrength * 0.065f; // ~74..80 deg latitude at default 0.62 glaciation
+
             for (int c = 0; c < numCells; c++)
             {
+                float absLat = Math.Abs(data.CellLatitude[c]);
+                Point2D pt = mesh.CellSites[c];
+                float edgeWave = (float)TectonicLandmassGenerator.PeriodicValueNoise2D(
+                    (pt.X / mesh.WorldWidth) * 10.0,
+                    (pt.Y / mesh.WorldHeight) * 6.0,
+                    10,
+                    seaIceSeed);
+
                 if (!data.CellIsLand[c])
                 {
-                    data.CellModernIce[c] = 0f;
-                    data.CellPaleoIce[c] = 0f;
+                    // Permanent Arctic / Antarctic pack ice over polar oceans (keeps CellIsLand=false & Biome=Ocean)
+                    float localEdge = seaIceEdgeLat + (edgeWave - 0.5f) * 0.09f;
+                    data.CellModernIce[c] = absLat > localEdge
+                        ? Clamp01((absLat - localEdge) / 0.065f)
+                        : 0f;
+                    data.CellPaleoIce[c] = absLat > (localEdge - 0.12f * glacStrength)
+                        ? Clamp01((absLat - (localEdge - 0.12f * glacStrength)) / 0.12f) * glacStrength
+                        : 0f;
                     continue;
                 }
 
@@ -247,9 +297,14 @@ namespace ProceduralWorldGen.Simulation
                 float r = data.CellRainfall[c];
                 float e = data.CellElevation[c];
 
-                // Modern ice forms in frigid polar caps or very high snowy alpine peaks
-                float polarIce = t < 0.14f ? Clamp01((0.14f - t) / 0.14f) * Clamp01(r * 2.5f + 0.25f) : 0f;
-                float alpineIce = (e > 0.72f && t < 0.28f) ? Clamp01((e - 0.72f) / 0.25f) * Clamp01((0.28f - t) / 0.24f) : 0f;
+                // Land ice caps start around t < 0.22 (~73 deg at sea level, ~65 deg on Greenland-like plateaus)
+                float localIceThresh = 0.21f + (edgeWave - 0.5f) * 0.03f;
+                float polarIce = t < localIceThresh
+                    ? Clamp01((localIceThresh - t) / 0.11f) * Clamp01(r * 1.4f + 0.45f)
+                    : 0f;
+                float alpineIce = (e > 0.68f && t < 0.30f)
+                    ? Clamp01((e - 0.68f) / 0.24f) * Clamp01((0.30f - t) / 0.22f)
+                    : 0f;
                 data.CellModernIce[c] = Math.Max(polarIce, alpineIce);
             }
 
@@ -842,29 +897,29 @@ namespace ProceduralWorldGen.Simulation
                 {
                     data.CellBiomeId[c] = (byte)BiomeType.AlpineMountain;
                 }
-                else if (t < 0.24f)
+                else if (t < 0.25f)
                 {
-                    data.CellBiomeId[c] = m < 0.25f ? (byte)BiomeType.ColdSteppe : (byte)BiomeType.Tundra;
+                    data.CellBiomeId[c] = m < 0.20f ? (byte)BiomeType.ColdSteppe : (byte)BiomeType.Tundra;
                 }
-                else if (t < 0.42f)
+                else if (t < 0.44f)
                 {
-                    if (m < 0.22f) data.CellBiomeId[c] = (byte)BiomeType.ColdSteppe;
-                    else if (m < 0.44f) data.CellBiomeId[c] = (byte)BiomeType.TemperateGrassland;
+                    if (m < 0.19f) data.CellBiomeId[c] = (byte)BiomeType.ColdSteppe;
+                    else if (m < 0.34f) data.CellBiomeId[c] = (byte)BiomeType.TemperateGrassland;
                     else data.CellBiomeId[c] = (byte)BiomeType.BorealForest;
                 }
-                else if (t < 0.68f)
+                else if (t < 0.69f)
                 {
-                    if (m < 0.17f) data.CellBiomeId[c] = (byte)BiomeType.Desert;
-                    else if (m < 0.34f) data.CellBiomeId[c] = (byte)BiomeType.TemperateGrassland;
-                    else if (m < 0.46f && t > 0.54f) data.CellBiomeId[c] = (byte)BiomeType.Mediterranean;
+                    if (m < 0.18f) data.CellBiomeId[c] = (byte)BiomeType.Desert;
+                    else if (m < 0.32f) data.CellBiomeId[c] = (byte)BiomeType.TemperateGrassland;
+                    else if (m < 0.42f && t > 0.56f) data.CellBiomeId[c] = (byte)BiomeType.Mediterranean;
                     else if (m < 0.72f) data.CellBiomeId[c] = (byte)BiomeType.TemperateForest;
                     else data.CellBiomeId[c] = (byte)BiomeType.TemperateRainforest;
                 }
                 else
                 {
-                    if (m < 0.20f) data.CellBiomeId[c] = (byte)BiomeType.Desert;
+                    if (m < 0.23f) data.CellBiomeId[c] = (byte)BiomeType.Desert;
                     else if (m < 0.42f) data.CellBiomeId[c] = (byte)BiomeType.Savanna;
-                    else if (m < 0.66f) data.CellBiomeId[c] = (byte)BiomeType.TropicalDryForest;
+                    else if (m < 0.64f) data.CellBiomeId[c] = (byte)BiomeType.TropicalDryForest;
                     else data.CellBiomeId[c] = (byte)BiomeType.TropicalRainforest;
                 }
             }

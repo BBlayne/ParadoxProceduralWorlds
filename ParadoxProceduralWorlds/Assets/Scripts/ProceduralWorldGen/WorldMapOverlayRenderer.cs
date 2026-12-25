@@ -250,16 +250,21 @@ public static class WorldMapOverlayRenderer
                     if (!data.CellIsLand[c])
                     {
                         float e = data.CellElevation[c];
+                        Color seaCol;
                         if (data.CellCrustType[c] == CrustType.Continental)
                         {
                             float t = Mathf.Clamp01((-e) / 0.25f);
-                            colors[c] = Color.Lerp(new Color(0.20f, 0.54f, 0.76f), new Color(0.12f, 0.38f, 0.62f), t);
+                            seaCol = Color.Lerp(new Color(0.20f, 0.54f, 0.76f), new Color(0.12f, 0.38f, 0.62f), t);
                         }
                         else
                         {
                             float t = Mathf.Clamp01((-e - 0.15f) / 0.85f);
-                            colors[c] = Color.Lerp(new Color(0.10f, 0.28f, 0.52f), new Color(0.02f, 0.06f, 0.20f), t);
+                            seaCol = Color.Lerp(new Color(0.10f, 0.28f, 0.52f), new Color(0.02f, 0.06f, 0.20f), t);
                         }
+                        float seaIce = data.CellModernIce[c];
+                        if (seaIce > 0.12f)
+                            seaCol = Color.Lerp(seaCol, new Color(0.84f, 0.92f, 0.98f), Mathf.Clamp01((seaIce - 0.12f) / 0.60f));
+                        colors[c] = seaCol;
                         continue;
                     }
 
@@ -312,14 +317,16 @@ public static class WorldMapOverlayRenderer
 
                     if (!data.CellIsLand[c])
                     {
-                        // Highlight fjord coastal scour carved below sea level!
+                        // Highlight fjord coastal scour + Arctic/Antarctic sea ice pack!
                         Color baseSea = data.CellCrustType[c] == CrustType.Continental
                             ? new Color(0.12f, 0.28f, 0.44f)
                             : new Color(0.05f, 0.11f, 0.24f);
                         if (scour > 0.15f)
                             baseSea = Color.Lerp(baseSea, new Color(0.18f, 0.85f, 0.92f), scour * 0.85f);
                         else if (paleo > 0.1f)
-                            baseSea = Color.Lerp(baseSea, new Color(0.32f, 0.56f, 0.78f), paleo * 0.5f);
+                            baseSea = Color.Lerp(baseSea, new Color(0.32f, 0.56f, 0.78f), paleo * 0.55f);
+                        if (modern > 0.12f)
+                            baseSea = Color.Lerp(baseSea, new Color(0.86f, 0.94f, 1.00f), Mathf.Clamp01((modern - 0.12f) / 0.60f));
                         colors[c] = baseSea;
                     }
                     else if (data.CellIsLake[c])
@@ -393,6 +400,11 @@ public static class WorldMapOverlayRenderer
                             float t = Mathf.Clamp01((-e - 0.15f) / 0.57f);
                             col = Color.Lerp(new Color(0.11f, 0.30f, 0.54f), new Color(0.04f, 0.11f, 0.28f), t);
                         }
+
+                        // Polar Arctic / Antarctic pack ice over freezing oceans
+                        float seaIce = data.CellModernIce[c];
+                        if (seaIce > 0.12f)
+                            col = Color.Lerp(col, new Color(0.84f, 0.92f, 0.98f), Mathf.Clamp01((seaIce - 0.12f) / 0.60f));
                     }
                     else if (data.CellIsLake[c])
                     {
