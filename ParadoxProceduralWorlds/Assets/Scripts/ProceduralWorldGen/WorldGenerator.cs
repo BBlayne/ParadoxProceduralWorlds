@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
@@ -491,6 +492,8 @@ public partial class WorldGenerator : MonoBehaviour
 		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
 		_vectorMapRenderer.SetOverlays(worldData, OverlayOptions);
 
+		AppendGenerationLog(worldData, config, triangulatorName);
+
 		if (bOutputDebugMaps)
 		{
 			Texture2D paletteTex = DualMeshUnityMeshBuilder.BuildCellColorTexture(worldData.NumCells, cellColors);
@@ -565,8 +568,107 @@ public partial class WorldGenerator : MonoBehaviour
 		bool ok = _vectorMapRenderer.CaptureFullMapToPng(fullPath, widthPx, heightPx, includeSelection: false);
 		if (!ok) return null;
 
+		try
+		{
+			string sidecarPath = Path.ChangeExtension(fullPath, ".txt");
+			File.WriteAllText(sidecarPath, BuildWorldSummaryReport(CurrentWorld.worldData, CurrentWorld.worldData.Config, "Vector4K", fileName));
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning($"[WorldGenerator] Could not write screenshot metadata sidecar: {ex.Message}");
+		}
+
 		Debug.Log($"[WorldGenerator] Saved full-map screenshot ({widthPx}x{heightPx}) to: {fullPath}");
 		return fullPath;
+	}
+
+	private void AppendGenerationLog(WorldMapData worldData, WorldGenerationConfig config, string triangulatorName)
+	{
+		try
+		{
+			string logFolder = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Logs"));
+			Directory.CreateDirectory(logFolder);
+			string logPath = Path.Combine(logFolder, "WorldGenLog.txt");
+			string report = BuildWorldSummaryReport(worldData, config, triangulatorName, screenshotFile: null);
+			File.AppendAllText(logPath, report + Environment.NewLine);
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning($"[WorldGenerator] Could not write generation log: {ex.Message}");
+		}
+	}
+
+	private string BuildWorldSummaryReport(WorldMapData data, WorldGenerationConfig cfg, string triangulatorName, string screenshotFile)
+	{
+		var sb = new StringBuilder(1024);
+		sb.AppendLine("========================================================================");
+		sb.AppendLine($"Timestamp   : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+		sb.AppendLine($"Seed        : \"{SeedString}\" (hash={cfg.Seed}) | Preset: {cfg.Preset} | View: {MapViewMode}");
+		if (!string.IsNullOrEmpty(screenshotFile))
+			sb.AppendLine($"Screenshot  : {screenshotFile}");
+		sb.AppendLine($"Settings    : Cells={cfg.TargetNumCells:N0} (actual={data.NumCells:N0}) | Size={cfg.WorldWidth:F0}x{cfg.WorldHeight:F0} | WrapX={cfg.CylindricalWrapX} | Layout={cfg.SiteLayout} | Lloyd={cfg.LloydRelaxationIterations}");
+		sb.AppendLine($"Tectonics   : Plates={cfg.NumTectonicPlates} | Continents={cfg.NumContinents} | LandTarget={cfg.LandToWaterRatio * 100f:F0}% | Roughness={cfg.CoastlineRoughness * 100f:F0}% | IslandArcs={cfg.IslandArcStrength * 100f:F0}%");
+		sb.AppendLine($"Climate     : Rainfall={cfg.RainfallIntensity * 100f:F0}% | Erosion={cfg.FluvialErosionStrength * 100f:F0}% | Glaciation={cfg.GlaciationIntensity * 100f:F0}%");
+		sb.AppendLine($"Performance : {LastGenerationMs} ms ({triangulatorName})");
+
+		int maxPlate = 0, minPlate = int.MaxValue;
+		int majorP = 0, minorP = 0, microP = 0;
+		for (int p = 0; p < data.NumPlates; p++)
+		{
+			int cc = data.Plates[p].CellCount;
+			if (cc > maxPlate) maxPlate = cc;
+			if (cc < minPlate) minPlate = cc;
+			if (data.Plates[p].SizeTier == PlateSizeTier.Major) majorP++;
+			else if (data.Plates[p].SizeTier == PlateSizeTier.Minor) minorP++;
+			else microP++;
+		}
+
+		int subEdges = 0, collEdges = 0, ridgeEdges = 0, riftEdges = 0, transEdges = 0;
+		for (int e = 0; e < data.NumEdges; e++)
+		{
+			switch (data.EdgePlateBoundary[e])
+			{
+				case PlateBoundaryType.ConvergentCollision: collEdges++; break;
+				case PlateBoundaryType.ConvergentSubduction:
+				case PlateBoundaryType.ConvergentOceanicArc: subEdges++; break;
+				case PlateBoundaryType.DivergentRidge: ridgeEdges++; break;
+				case PlateBoundaryType.DivergentRift: riftEdges++; break;
+				case PlateBoundaryType.Transform: transEdges++; break;
+			}
+		}
+
+		sb.AppendLine($"Geography   : Land={data.ComputeActualLandFraction() * 100f:F1}% | Continents={data.NumContinents} | MajIslands={data.NumMajorIslands} | SmallIslands={data.NumSmallIslands} | Lakes={data.NumLakes} | Rivers={data.NumRiverEdges:N0} edges | Watersheds={data.NumWatersheds:N0}");
+		sb.AppendLine($"Plate Stats : Tiers(Maj/Min/Mic)={majorP}/{minorP}/{microP} | SizeRange={minPlate}..{maxPlate} ({(minPlate > 0 ? (float)maxPlate / minPlate : 0f):F1}x)");
+		sb.AppendLine($"Boundaries  : Collision={collEdges} | Subduction={subEdges} | Ridge={ridgeEdges} | Rift={riftEdges} | Transform={transEdges}");
+
+		var biomeCounts = new int[16];
+		int landCells = 0;
+		int seaIceCells = 0;
+		for (int c = 0; c < data.NumCells; c++)
+		{
+			if (data.CellIsLand[c])
+			{
+				landCells++;
+				byte b = data.CellBiomeId[c];
+				if (b < biomeCounts.Length) biomeCounts[b]++;
+			}
+			else if (data.CellModernIce[c] >= 0.35f)
+			{
+				seaIceCells++;
+			}
+		}
+
+		sb.Append($"Biomes (%L) : ");
+		bool first = true;
+		for (int b = 1; b <= (int)BiomeType.AlpineMountain; b++)
+		{
+			if (biomeCounts[b] <= 0) continue;
+			if (!first) sb.Append(", ");
+			first = false;
+			sb.Append($"{(BiomeType)b}={100f * biomeCounts[b] / Math.Max(1, landCells):F1}%");
+		}
+		sb.AppendLine($" | PolarSeaIce={seaIceCells:N0} ocean cells");
+		return sb.ToString();
 	}
 
 	/// <summary>Selects a cell, renders crisp vector highlights for the cell + its neighbors, and notifies the Cell Inspector UI.</summary>
