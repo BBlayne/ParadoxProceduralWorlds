@@ -10,6 +10,10 @@ public enum EMapViewMode
 {
     TerrainRelief,
     Biomes,
+    Realms,
+    Provinces,
+    States,
+    Regions,
     SoilFertility,
     Volcanism,
     Resources,
@@ -28,6 +32,7 @@ public struct MapOverlayOptions
 {
     public bool ShowMicroIslands;
     public bool ShowRivers;
+    public bool ShowPoliticalBorders;
     public bool ShowPlateBoundaries;
     public bool ShowPlateArrows;
     public bool ShowAncientSutures;
@@ -42,6 +47,7 @@ public struct MapOverlayOptions
     {
         ShowMicroIslands = true,
         ShowRivers = true,
+        ShowPoliticalBorders = false,
         ShowPlateBoundaries = true,
         ShowPlateArrows = true,
         ShowAncientSutures = true,
@@ -138,6 +144,15 @@ public static class WorldMapOverlayRenderer
         if (f >= 0.42f) return "Arable";
         if (f >= 0.22f) return "Marginal";
         return "Barren";
+    }
+
+    public static Color32 GetRealmColor(int realmId, int seed)
+    {
+        if (realmId <= 0) return new Color32(148, 152, 146, 255);
+        float h = ((realmId * 0.61803398875f) + ((seed & 0xFF) / 255f) * 0.37f) % 1.0f;
+        float s = 0.62f + ((realmId * 37) % 10) * 0.025f;
+        float v = 0.72f + ((realmId * 53) % 8) * 0.028f;
+        return Color.HSVToRGB(h, Mathf.Clamp(s, 0.55f, 0.88f), Mathf.Clamp(v, 0.66f, 0.92f));
     }
 
     public static Color32 GetBiomeColor(BiomeType biome)
@@ -330,6 +345,158 @@ public static class WorldMapOverlayRenderer
                     {
                         col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
                     }
+                    col.a = 1f;
+                    colors[c] = col;
+                }
+                break;
+            }
+
+            case EMapViewMode.Realms:
+            {
+                Span<int> neighbors = stackalloc int[64];
+                double halfW = mesh.WorldWidth * 0.5;
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        float e = data.CellElevation[c];
+                        Color sea = data.CellCrustType[c] == CrustType.Continental
+                            ? new Color(0.15f, 0.36f, 0.56f)
+                            : new Color(0.06f, 0.16f, 0.34f);
+                        float seaIce = data.CellModernIce[c];
+                        if (seaIce > 0.18f) sea = Color.Lerp(sea, new Color(0.80f, 0.88f, 0.96f), (seaIce - 0.18f) * 0.85f);
+                        colors[c] = sea;
+                        continue;
+                    }
+                    if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(46, 138, 206, 255);
+                        continue;
+                    }
+
+                    int rId = data.CellRealmId[c];
+                    Color col;
+                    if (rId > 0)
+                    {
+                        col = GetRealmColor(rId, data.Config.Seed);
+                        // Slight brightness variation by province development so rich heartlands glow
+                        int pid = data.CellProvinceId[c];
+                        if (pid > 0 && pid <= data.NumProvinces)
+                        {
+                            float devT = Mathf.Clamp01(data.Provinces[pid - 1].Development / 85f);
+                            col *= (0.86f + devT * 0.22f);
+                        }
+                    }
+                    else
+                    {
+                        // Uncolonized frontier / polar wasteland shown in clean muted parchment relief
+                        col = data.CellModernIce[c] >= 0.35f
+                            ? new Color(0.86f, 0.90f, 0.94f)
+                            : Color.Lerp(new Color(0.56f, 0.54f, 0.48f), new Color(0.42f, 0.39f, 0.34f), Mathf.Clamp01(data.CellElevation[c]));
+                    }
+                    col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
+                    col.a = 1f;
+                    colors[c] = col;
+                }
+                break;
+            }
+
+            case EMapViewMode.Provinces:
+            {
+                Span<int> neighbors = stackalloc int[64];
+                double halfW = mesh.WorldWidth * 0.5;
+                int pCount = Math.Max(1, data.NumProvinces + 1);
+                Color32[] provPalette = BuildDistinctPalette(pCount, data.Config.Seed + 409);
+
+                for (int c = 0; c < n; c++)
+                {
+                    int pid = data.CellProvinceId[c];
+                    if (pid <= 0 || pid > data.NumProvinces)
+                    {
+                        colors[c] = new Color32(18, 42, 82, 255);
+                        continue;
+                    }
+
+                    ProvinceInfo p = data.Provinces[pid - 1];
+                    if (p.IsSeaZone)
+                    {
+                        // Subtle distinct maritime tones for Paradox sea zones!
+                        Color seaCol = Color.Lerp(new Color(0.08f, 0.22f, 0.44f), (Color)provPalette[pid], 0.16f);
+                        if (data.CellCrustType[c] == CrustType.Continental) seaCol *= 1.25f;
+                        seaCol.a = 1f;
+                        colors[c] = seaCol;
+                    }
+                    else if (p.IsLake)
+                    {
+                        colors[c] = new Color32(55, 165, 232, 255);
+                    }
+                    else if (p.IsImpassable)
+                    {
+                        colors[c] = new Color32(198, 208, 218, 255);
+                    }
+                    else
+                    {
+                        Color col = Color.Lerp(provPalette[pid], new Color(0.88f, 0.85f, 0.78f), 0.18f);
+                        col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
+                        col.a = 1f;
+                        colors[c] = col;
+                    }
+                }
+                break;
+            }
+
+            case EMapViewMode.States:
+            {
+                Span<int> neighbors = stackalloc int[64];
+                double halfW = mesh.WorldWidth * 0.5;
+                Color32[] stPalette = BuildDistinctPalette(Math.Max(1, data.NumStates + 1), data.Config.Seed + 733);
+
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        colors[c] = data.CellCrustType[c] == CrustType.Continental
+                            ? new Color32(26, 70, 118, 255)
+                            : new Color32(12, 32, 66, 255);
+                        continue;
+                    }
+                    if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(52, 155, 224, 255);
+                        continue;
+                    }
+                    int sid = data.CellStateId[c];
+                    Color col = (sid > 0 && sid < stPalette.Length) ? (Color)stPalette[sid] : new Color(0.45f, 0.48f, 0.46f);
+                    col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
+                    col.a = 1f;
+                    colors[c] = col;
+                }
+                break;
+            }
+
+            case EMapViewMode.Regions:
+            {
+                Span<int> neighbors = stackalloc int[64];
+                double halfW = mesh.WorldWidth * 0.5;
+                Color32[] regPalette = BuildDistinctPalette(Math.Max(1, data.NumRegions + 1), data.Config.Seed + 919);
+
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        colors[c] = data.CellCrustType[c] == CrustType.Continental
+                            ? new Color32(26, 70, 118, 255)
+                            : new Color32(12, 32, 66, 255);
+                        continue;
+                    }
+                    if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(52, 155, 224, 255);
+                        continue;
+                    }
+                    int rid = data.CellRegionId[c];
+                    Color col = (rid > 0 && rid < regPalette.Length) ? (Color)regPalette[rid] : new Color(0.45f, 0.48f, 0.46f);
+                    col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
                     col.a = 1f;
                     colors[c] = col;
                 }

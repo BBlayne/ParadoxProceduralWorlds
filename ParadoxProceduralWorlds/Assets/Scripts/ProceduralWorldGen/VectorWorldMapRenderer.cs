@@ -310,10 +310,10 @@ public class VectorWorldMapRenderer : MonoBehaviour
     {
         if (data == null || data.Mesh == null) return null;
 
-        bool anyEnabled = options.ShowMicroIslands || options.ShowRivers || options.ShowPlateBoundaries ||
-                          options.ShowPlateArrows || options.ShowAncientSutures || options.ShowHotspots ||
-                          options.ShowImpactCraters || options.ShowVolcanoes || options.ShowResources ||
-                          options.ShowWindArrows || options.ShowCellWireframe;
+        bool anyEnabled = options.ShowMicroIslands || options.ShowRivers || options.ShowPoliticalBorders ||
+                          options.ShowPlateBoundaries || options.ShowPlateArrows || options.ShowAncientSutures ||
+                          options.ShowHotspots || options.ShowImpactCraters || options.ShowVolcanoes ||
+                          options.ShowResources || options.ShowWindArrows || options.ShowCellWireframe;
         if (!anyEnabled) return null;
 
         DualMesh mesh = data.Mesh;
@@ -383,6 +383,73 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
                 AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: widthPx + 1.1f, riverCase);
                 AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: widthPx, riverCore);
+            }
+        }
+
+        // 2b. Hierarchical Political Borders (Province -> State -> Realm) + Golden Realm Capital Markers!
+        if (options.ShowPoliticalBorders && data.NumProvinces > 0)
+        {
+            Color32 seaZoneBorder = new Color32(130, 185, 230, 52);
+            Color32 provBorder = new Color32(20, 22, 28, 128);
+            Color32 stateBorder = new Color32(18, 18, 24, 195);
+            Color32 realmCase = new Color32(12, 10, 16, 245);
+            Color32 realmEdge = new Color32(252, 232, 156, 235);
+
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                mesh.GetEdgeCells(e, out int cA, out int cB);
+                int pA = data.CellProvinceId[cA];
+                int pB = data.CellProvinceId[cB];
+                if (pA == pB) continue;
+
+                mesh.GetEdgeTriangles(e, out int tA, out int tB);
+                if (tB < 0) continue;
+
+                Point2D a = mesh.TriangleCentroids[tA];
+                Point2D b = mesh.TriangleCentroids[tB];
+
+                int rA = data.CellRealmId[cA];
+                int rB = data.CellRealmId[cB];
+                int sA = data.CellStateId[cA];
+                int sB = data.CellStateId[cB];
+                bool bothSea = !data.CellIsLand[cA] && !data.CellIsLand[cB];
+
+                if (rA != rB && (rA > 0 || rB > 0))
+                {
+                    // Sovereign Realm border (bold dark casing + warm golden highlight)
+                    AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 3.4f, realmCase);
+                    AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 1.5f, realmEdge);
+                }
+                else if (sA != sB && (sA > 0 || sB > 0))
+                {
+                    // State / Duchy border
+                    AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 1.85f, stateBorder);
+                }
+                else if (bothSea)
+                {
+                    // Subtle sea-zone maritime divider
+                    AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 0.85f, seaZoneBorder);
+                }
+                else
+                {
+                    // Crisp Province / County border
+                    AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 1.05f, provBorder);
+                }
+            }
+
+            // Golden Capital Star / Diamond markers for every Sovereign Realm
+            if (data.Realms != null)
+            {
+                Color32 capDark = new Color32(18, 14, 10, 250);
+                Color32 capGold = new Color32(255, 220, 68, 255);
+                Color32 capCore = new Color32(255, 252, 232, 255);
+                for (int r = 0; r < data.Realms.Length; r++)
+                {
+                    Point2D cp = data.Realms[r].CapitalPos;
+                    AppendScreenDiamond(verts, normals, uvs, cols, tris, cp, pixelRadius: 9.2f, capDark);
+                    AppendScreenDiamond(verts, normals, uvs, cols, tris, cp, pixelRadius: 6.8f, capGold);
+                    AppendScreenSquare(verts, normals, uvs, cols, tris, cp, pixelRadius: 3.2f, capCore);
+                }
             }
         }
 

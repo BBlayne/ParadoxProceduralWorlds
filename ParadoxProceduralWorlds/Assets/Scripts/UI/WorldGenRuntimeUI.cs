@@ -25,6 +25,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Canvas _canvas;
 
     // Left settings panel controls
+    private GameObject _settingsScrollRoot;
     private GameObject _settingsBody;
     private Text _collapseBtnText;
     private Dropdown _presetDropdown;
@@ -50,11 +51,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Text _archipelagoValueText;
     private Slider _craterSlider;
     private Text _craterValueText;
+    private Slider _provincesSlider;
+    private Text _provincesValueText;
+    private Slider _realmsSlider;
+    private Text _realmsValueText;
     private Toggle _toggleFantasyOres;
     private InputField _seedInput;
     private Dropdown _viewModeDropdown;
     private Toggle _toggleMicroIslands;
     private Toggle _toggleRivers;
+    private Toggle _togglePoliticalBorders;
     private Toggle _toggleBoundaries;
     private Toggle _toggleArrows;
     private Toggle _toggleAncient;
@@ -189,15 +195,49 @@ public class WorldGenRuntimeUI : MonoBehaviour
         Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 50f, 22f, ToggleSettingsCollapsed);
         _collapseBtnText = collapseBtn.GetComponentInChildren<Text>();
 
-        // Collapsible body
+        // Collapsible scrollable body (guarantees all sliders/toggles fit cleanly on any resolution)
+        _settingsScrollRoot = new GameObject("SettingsScrollArea");
+        _settingsScrollRoot.transform.SetParent(panel.transform, false);
+        var scrollLe = _settingsScrollRoot.AddComponent<LayoutElement>();
+        scrollLe.preferredHeight = 960f;
+        scrollLe.flexibleHeight = 1f;
+
+        var scrollRect = _settingsScrollRoot.AddComponent<ScrollRect>();
+        scrollRect.horizontal = false;
+        scrollRect.vertical = true;
+        scrollRect.movementType = ScrollRect.MovementType.Clamped;
+        scrollRect.scrollSensitivity = 28f;
+
+        var viewportGo = new GameObject("Viewport");
+        viewportGo.transform.SetParent(_settingsScrollRoot.transform, false);
+        viewportGo.AddComponent<RectMask2D>();
+        var vpRt = viewportGo.GetComponent<RectTransform>();
+        vpRt.anchorMin = Vector2.zero;
+        vpRt.anchorMax = Vector2.one;
+        vpRt.offsetMin = Vector2.zero;
+        vpRt.offsetMax = Vector2.zero;
+        scrollRect.viewport = vpRt;
+
         _settingsBody = new GameObject("SettingsBody");
-        _settingsBody.transform.SetParent(panel.transform, false);
+        _settingsBody.transform.SetParent(viewportGo.transform, false);
+        var bodyRt = _settingsBody.AddComponent<RectTransform>();
+        bodyRt.anchorMin = new Vector2(0f, 1f);
+        bodyRt.anchorMax = new Vector2(1f, 1f);
+        bodyRt.pivot = new Vector2(0.5f, 1f);
+        bodyRt.anchoredPosition = Vector2.zero;
+        bodyRt.sizeDelta = Vector2.zero;
+
         var bodyVlg = _settingsBody.AddComponent<VerticalLayoutGroup>();
+        bodyVlg.padding = new RectOffset(0, 4, 2, 6);
         bodyVlg.spacing = 4f;
         bodyVlg.childControlWidth = true;
         bodyVlg.childControlHeight = true;
         bodyVlg.childForceExpandWidth = true;
         bodyVlg.childForceExpandHeight = false;
+
+        var bodyCsf = _settingsBody.AddComponent<ContentSizeFitter>();
+        bodyCsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        scrollRect.content = bodyRt;
 
         // Preset dropdown
         _presetDropdown = CreateLabeledDropdown(
@@ -265,6 +305,20 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _settingsBody.transform, "Impact Craters", 0f, 100f, 55f, wholeNumbers: true,
             val => _craterValueText.text = $"{Mathf.RoundToInt(val)}%");
 
+        // Natural-border Provinces target slider
+        (_provincesSlider, _provincesValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Land Provinces", 80f, 800f, 320f, wholeNumbers: true,
+            val =>
+            {
+                int snapped = Mathf.RoundToInt(val / 20f) * 20;
+                _provincesValueText.text = $"{snapped}";
+            });
+
+        // Guns, Germs, & Steel Civilizations slider
+        (_realmsSlider, _realmsValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Civilizations", 0f, 36f, 16f, wholeNumbers: true,
+            val => _realmsValueText.text = $"{Mathf.RoundToInt(val)}");
+
         _toggleFantasyOres = CreateToggle(_settingsBody.transform, "Include Fantasy Ores (Mithril / StarMetal)", false, null);
 
         // Seed row
@@ -295,6 +349,10 @@ public class WorldGenRuntimeUI : MonoBehaviour
             {
                 "Terrain Relief",
                 "Biomes",
+                "Realms (Civilizations)",
+                "Provinces (Counties)",
+                "States / Duchies",
+                "Regions (Super-Regions)",
                 "Soil Fertility",
                 "Volcanism",
                 "Resources",
@@ -312,6 +370,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         // Stackable Overlay Toggles
         _toggleMicroIslands = CreateToggle(_settingsBody.transform, "Sub-Cell Archipelagos & Skerries", true, OnOverlayToggleChanged);
         _toggleRivers = CreateToggle(_settingsBody.transform, "Rivers & Drainage Network", true, OnOverlayToggleChanged);
+        _togglePoliticalBorders = CreateToggle(_settingsBody.transform, "Political & Province Borders + Capitals", false, OnOverlayToggleChanged);
         _toggleBoundaries = CreateToggle(_settingsBody.transform, "Tectonic Boundaries & Subduction Barbs", true, OnOverlayToggleChanged);
         _toggleArrows = CreateToggle(_settingsBody.transform, "Plate Direction Arrows (Euler Rotation)", true, OnOverlayToggleChanged);
         _toggleAncient = CreateToggle(_settingsBody.transform, "Ancient Orogeny Sutures (Cratons)", true, OnOverlayToggleChanged);
@@ -529,10 +588,37 @@ public class WorldGenRuntimeUI : MonoBehaviour
             depositLine = $"<b><color={rHex}>{dep.Type} {stars}</color></b> ({dep.Origin})";
         }
 
+        string politicalLines = "";
+        int pid = data.CellProvinceId[cellId];
+        if (pid > 0 && pid <= data.NumProvinces)
+        {
+            ProvinceInfo prov = data.Provinces[pid - 1];
+            string stName = (prov.StateId > 0 && prov.StateId <= data.NumStates) ? data.States[prov.StateId - 1].Name : "None";
+            string regName = (prov.RegionId > 0 && prov.RegionId <= data.NumRegions) ? data.Regions[prov.RegionId - 1].Name : "None";
+            string tradeStr = prov.TradeGood != ResourceType.None ? $" | Good: {prov.TradeGood}" : "";
+            string provTag = prov.IsSeaZone ? "Sea Zone" : (prov.IsLake ? "Lake" : (prov.IsImpassable ? "Wasteland" : $"Dev {prov.Development:F0}"));
+            politicalLines = $"Province: <b>{prov.Name}</b> (#{prov.Id}, {provTag}{tradeStr})\n" +
+                             $"State: {stName}  |  Region: {regName}\n";
+
+            if (prov.RealmId > 0 && prov.RealmId <= data.NumRealms)
+            {
+                RealmInfo realm = data.Realms[prov.RealmId - 1];
+                string rCol = WorldMapOverlayRenderer.ColorToHex(WorldMapOverlayRenderer.GetRealmColor(realm.Id, data.Config.Seed));
+                string capStar = realm.CapitalProvinceId == prov.Id ? " ★CAPITAL" : "";
+                politicalLines += $"Realm: <b><color={rCol}>{realm.Name}{capStar}</color></b> ({realm.ProvinceCount} provs)\n" +
+                                  $"Cradle: <color=#C8D6E8>{realm.CradleSummary}</color>\n";
+            }
+            else if (!prov.IsSeaZone && !prov.IsLake)
+            {
+                politicalLines += "Realm: <color=#9AA6B8>Uncolonized Frontier</color>\n";
+            }
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
         sb.AppendLine($"Surface: {surfaceText}  |  Crust: {data.CellCrustType[cellId]}");
         sb.AppendLine($"Biome: <b><color={biomeHex}>{biome}</color></b>  |  Landmass: {landmassLabel}");
+        if (!string.IsNullOrEmpty(politicalLines)) sb.Append(politicalLines);
         sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00} (Δ{data.CellErosionDelta[cellId]:+0.00;-0.00})  |  Coast: {data.CellCoastDistance[cellId]}");
         sb.AppendLine($"Climate: Temp {data.CellTemperature[cellId]:F2} | Rain {data.CellRainfall[cellId]:F2} | Moist {data.CellMoisture[cellId]:F2}");
         sb.AppendLine($"Soil Fertility: <b>{soilLine}</b>");
@@ -579,8 +665,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
     private void ToggleSettingsCollapsed()
     {
-        bool next = !_settingsBody.activeSelf;
-        _settingsBody.SetActive(next);
+        GameObject target = _settingsScrollRoot != null ? _settingsScrollRoot : _settingsBody;
+        bool next = !target.activeSelf;
+        target.SetActive(next);
         _collapseBtnText.text = next ? "Hide" : "Show";
     }
 
@@ -645,7 +732,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         wg.MapViewMode = mode;
         wg.RefreshBaseMapView();
 
-        // Automatically surface relevant markers when switching into Volcanism or Resources modes!
+        // Automatically surface relevant markers when switching into Political, Volcanism, or Resources modes!
         if (mode == EMapViewMode.Volcanism && !_toggleVolcanoes.isOn)
         {
             _toggleVolcanoes.isOn = true;
@@ -653,6 +740,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
         else if (mode == EMapViewMode.Resources && !_toggleResources.isOn)
         {
             _toggleResources.isOn = true;
+        }
+        else if ((mode == EMapViewMode.Realms || mode == EMapViewMode.Provinces ||
+                  mode == EMapViewMode.States || mode == EMapViewMode.Regions) && !_togglePoliticalBorders.isOn)
+        {
+            _togglePoliticalBorders.isOn = true;
         }
     }
 
@@ -672,6 +764,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         {
             ShowMicroIslands = _toggleMicroIslands.isOn,
             ShowRivers = _toggleRivers.isOn,
+            ShowPoliticalBorders = _togglePoliticalBorders.isOn,
             ShowPlateBoundaries = _toggleBoundaries.isOn,
             ShowPlateArrows = _toggleArrows.isOn,
             ShowAncientSutures = _toggleAncient.isOn,
@@ -724,6 +817,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         config.ArchipelagoDensity = _archipelagoSlider.value / 100f;
         config.ImpactCraterFrequency = _craterSlider.value / 100f;
         config.IncludeFantasyResources = _toggleFantasyOres.isOn;
+        config.TargetLandProvinces = Mathf.Clamp(Mathf.RoundToInt(_provincesSlider.value / 20f) * 20, 80, 1200);
+        config.NumCivilizations = Mathf.RoundToInt(_realmsSlider.value);
         config.CylindricalWrapX = wg.CylindricalWrapX;
         config.LloydRelaxationIterations = wg.LloydRelaxationIterations;
         config.SiteLayout = wg.SiteLayout;
@@ -742,6 +837,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         wg.ArchipelagoDensity = config.ArchipelagoDensity;
         wg.ImpactCraterFrequency = config.ImpactCraterFrequency;
         wg.IncludeFantasyResources = config.IncludeFantasyResources;
+        wg.TargetLandProvinces = config.TargetLandProvinces;
+        wg.NumCivilizations = config.NumCivilizations;
         wg.MapViewMode = (EMapViewMode)_viewModeDropdown.value;
         wg.OverlayOptions = ReadOverlayOptionsFromUI();
 
@@ -818,6 +915,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _craterSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.ImpactCraterFrequency * 100f), 0, 100);
         _craterValueText.text = $"{Mathf.RoundToInt(_craterSlider.value)}%";
 
+        _provincesSlider.value = Mathf.Clamp(wg.TargetLandProvinces, 80, 800);
+        _provincesValueText.text = $"{Mathf.RoundToInt(_provincesSlider.value)}";
+
+        _realmsSlider.value = Mathf.Clamp(wg.NumCivilizations, 0, 36);
+        _realmsValueText.text = $"{Mathf.RoundToInt(_realmsSlider.value)}";
+
         _toggleFantasyOres.isOn = wg.IncludeFantasyResources;
 
         if (!string.IsNullOrEmpty(wg.SeedString))
@@ -827,6 +930,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _viewModeDropdown.RefreshShownValue();
         _toggleMicroIslands.isOn = wg.OverlayOptions.ShowMicroIslands;
         _toggleRivers.isOn = wg.OverlayOptions.ShowRivers;
+        _togglePoliticalBorders.isOn = wg.OverlayOptions.ShowPoliticalBorders;
         _toggleBoundaries.isOn = wg.OverlayOptions.ShowPlateBoundaries;
         _toggleArrows.isOn = wg.OverlayOptions.ShowPlateArrows;
         _toggleAncient.isOn = wg.OverlayOptions.ShowAncientSutures;
@@ -843,7 +947,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         {
             _statsText.text =
                 $"{data.NumCells:N0} cells | {wg.LastGenerationMs} ms | Land {data.ComputeActualLandFraction() * 100f:F1}%\n" +
-                $"Cont:{data.NumContinents} | Isl:{data.NumMajorIslands}+{data.NumMicroIslands} | Craters:{data.NumImpactCraters} | Ores:{data.NumResourceDeposits}";
+                $"Provs:{data.NumLandProvinces}+{data.NumSeaZones} | States:{data.NumStates} | Realms:{data.NumRealms}";
         }
     }
 

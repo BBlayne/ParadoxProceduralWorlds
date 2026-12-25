@@ -52,7 +52,8 @@ namespace ProceduralWorldGen.Simulation
         ClimateAndRainfall,
         GlaciationAndErosion,
         HydrologyAndBiomes,
-        GeologyAndResources
+        GeologyAndResources,
+        ProvincesAndRealms
     }
 
     public enum CraterAgeTier : byte
@@ -156,6 +157,69 @@ namespace ProceduralWorldGen.Simulation
         public byte Archetype; // 0 = Continental Shelf Islet, 1 = Volcanic Arc / Atoll, 2 = Fjord Skerry, 3 = Hotspot Islet
     }
 
+    public struct ProvinceInfo
+    {
+        public int Id; // 1-based (0 = unassigned)
+        public string Name;
+        public bool IsSeaZone;
+        public bool IsLake;
+        public bool IsImpassable;
+        public int LandmassId;
+        public int StateId;
+        public int RegionId;
+        public int RealmId; // 0 = Uncolonized / Frontier / Sea
+        public int CapitalCell;
+        public Point2D CapitalPos;
+        public int CellCount;
+        public float AvgFertility;
+        public float AvgElevation;
+        public float Development; // 1..100
+        public float CradleScore;
+        public BiomeType DominantBiome;
+        public ResourceType TradeGood;
+        public bool HasRiver;
+        public bool HasCoast;
+        public int[] NeighborProvinceIds;
+    }
+
+    public struct StateInfo
+    {
+        public int Id; // 1-based
+        public string Name;
+        public int RegionId;
+        public int CapitalProvinceId;
+        public Point2D CapitalPos;
+        public int ProvinceCount;
+        public int CellCount;
+        public float TotalDevelopment;
+    }
+
+    public struct RegionInfo
+    {
+        public int Id; // 1-based
+        public string Name;
+        public int LandmassId;
+        public int CapitalStateId;
+        public Point2D CapitalPos;
+        public int StateCount;
+        public int ProvinceCount;
+        public int CellCount;
+    }
+
+    public struct RealmInfo
+    {
+        public int Id; // 1-based
+        public string Name;
+        public int CapitalProvinceId;
+        public int CapitalCell;
+        public Point2D CapitalPos;
+        public int ProvinceCount;
+        public int CellCount;
+        public float TotalDevelopment;
+        public float GgsPowerScore;
+        public string CradleSummary; // e.g. "Alluvial Breadbasket + Horses + Iron"
+    }
+
     public enum PlateBoundaryType : byte
     {
         None = 0,
@@ -245,12 +309,18 @@ namespace ProceduralWorldGen.Simulation
         public VolcanoSite[] Volcanoes { get; internal set; }
         public ResourceDeposit[] ResourceDeposits { get; internal set; }
         public MicroIsland[] MicroIslands { get; internal set; }
+        public ProvinceInfo[] Provinces { get; internal set; }
+        public StateInfo[] States { get; internal set; }
+        public RegionInfo[] Regions { get; internal set; }
+        public RealmInfo[] Realms { get; internal set; }
         public int NumContinents { get; internal set; }
         public int NumMajorIslands { get; internal set; }
         public int NumSmallIslands { get; internal set; }
         public int NumLakes { get; internal set; }
         public int NumWatersheds { get; internal set; }
         public int NumRiverEdges { get; internal set; }
+        public int NumLandProvinces { get; internal set; }
+        public int NumSeaZones { get; internal set; }
         public float MaxRiverFlux { get; internal set; }
         /// <summary>Landmass / Continent ID of the major "Eurasia" landmass when using Eurasia/Megacontinent modes (0 if none).</summary>
         public int MajorContinentId { get; internal set; }
@@ -276,6 +346,14 @@ namespace ProceduralWorldGen.Simulation
         public float[] CellArchipelagoDensity { get; }
         public ResourceType[] CellPrimaryResource { get; }
         public int[] CellDepositIndex { get; }
+        /// <summary>1-based Province / Sea-Zone ID from natural-border cell consolidation.</summary>
+        public int[] CellProvinceId { get; }
+        /// <summary>1-based State / Duchy ID (0 for sea zones / impassable ice).</summary>
+        public int[] CellStateId { get; }
+        /// <summary>1-based Region / Super-Region ID (0 for sea zones).</summary>
+        public int[] CellRegionId { get; }
+        /// <summary>1-based Sovereign Realm / Civilization ID (0 for uncolonized frontier or ocean).</summary>
+        public int[] CellRealmId { get; }
         public float[] CellLatitude { get; }
         public float[] CellTemperature { get; }
         public float[] CellWindX { get; }
@@ -311,6 +389,10 @@ namespace ProceduralWorldGen.Simulation
         public int NumVolcanoes => Volcanoes != null ? Volcanoes.Length : 0;
         public int NumResourceDeposits => ResourceDeposits != null ? ResourceDeposits.Length : 0;
         public int NumMicroIslands => MicroIslands != null ? MicroIslands.Length : 0;
+        public int NumProvinces => Provinces != null ? Provinces.Length : 0;
+        public int NumStates => States != null ? States.Length : 0;
+        public int NumRegions => Regions != null ? Regions.Length : 0;
+        public int NumRealms => Realms != null ? Realms.Length : 0;
 
         public WorldMapData(DualMesh.DualMesh mesh, WorldGenerationConfig config)
         {
@@ -328,6 +410,10 @@ namespace ProceduralWorldGen.Simulation
             Volcanoes = Array.Empty<VolcanoSite>();
             ResourceDeposits = Array.Empty<ResourceDeposit>();
             MicroIslands = Array.Empty<MicroIsland>();
+            Provinces = Array.Empty<ProvinceInfo>();
+            States = Array.Empty<StateInfo>();
+            Regions = Array.Empty<RegionInfo>();
+            Realms = Array.Empty<RealmInfo>();
 
             CellPlateId = new int[numCells];
             CellCrustType = new CrustType[numCells];
@@ -348,6 +434,10 @@ namespace ProceduralWorldGen.Simulation
             CellArchipelagoDensity = new float[numCells];
             CellPrimaryResource = new ResourceType[numCells];
             CellDepositIndex = new int[numCells];
+            CellProvinceId = new int[numCells];
+            CellStateId = new int[numCells];
+            CellRegionId = new int[numCells];
+            CellRealmId = new int[numCells];
             CellLatitude = new float[numCells];
             CellTemperature = new float[numCells];
             CellWindX = new float[numCells];

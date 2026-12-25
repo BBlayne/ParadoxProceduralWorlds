@@ -58,6 +58,9 @@ namespace ProceduralWorldGen.Simulation
             // Stage 6: Volcanism, sub-cell micro-island archipelagos, natural soil fertility & geological resources
             RunGeologyAndResourcesStage(data);
 
+            // Stage 7: Natural-border Provinces -> States -> Regions consolidation & Guns, Germs, & Steel realms
+            RunProvincesAndRealmsStage(data);
+
             return data;
         }
 
@@ -101,6 +104,11 @@ namespace ProceduralWorldGen.Simulation
         public static void RunGeologyAndResourcesStage(WorldMapData data)
         {
             GeologyAndResourcesSimulator.RunGeologyAndResourcesStage(data);
+        }
+
+        public static void RunProvincesAndRealmsStage(WorldMapData data)
+        {
+            PoliticalGeographyGenerator.RunProvincesAndRealmsStage(data);
         }
 
         private static Point2D[] GenerateSites(WorldGenerationConfig config)

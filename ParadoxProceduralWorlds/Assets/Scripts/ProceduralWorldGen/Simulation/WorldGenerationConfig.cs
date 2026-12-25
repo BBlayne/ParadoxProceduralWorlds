@@ -76,6 +76,10 @@ namespace ProceduralWorldGen.Simulation
         public float ImpactCraterFrequency;
         /// <summary>When true, adds rare fantasy ores (Mithril, Adamantite, StarMetal) tied to deep mountains &amp; meteoric impacts.</summary>
         public bool IncludeFantasyResources;
+        /// <summary>Target number of land provinces (baronies/counties) built via natural-border cell consolidation.</summary>
+        public int TargetLandProvinces;
+        /// <summary>Number of emergent Guns, Germs, &amp; Steel civilization realms seeded across fertile cradles.</summary>
+        public int NumCivilizations;
 
         public static WorldGenerationConfig FromPreset(
             WorldPreset preset,
@@ -114,7 +118,9 @@ namespace ProceduralWorldGen.Simulation
                 GlaciationIntensity = 0.62f,
                 ArchipelagoDensity = 0.72f,
                 ImpactCraterFrequency = 0.55f,
-                IncludeFantasyResources = false
+                IncludeFantasyResources = false,
+                TargetLandProvinces = 320,
+                NumCivilizations = 16
             };
 
             switch (preset)

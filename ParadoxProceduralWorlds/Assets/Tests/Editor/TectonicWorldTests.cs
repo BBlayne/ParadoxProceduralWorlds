@@ -290,6 +290,52 @@ namespace ProceduralWorldGen.DualMesh.Tests
         }
 
         [Test]
+        public void PoliticalConsolidationAndGgsRealms_BuildValidHierarchyAndNaturalBorders()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            config.TargetLandProvinces = 200;
+            config.NumCivilizations = 12;
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            Assert.That(data.NumLandProvinces, Is.GreaterThanOrEqualTo(60), "Expected consolidated land provinces.");
+            Assert.That(data.NumSeaZones, Is.GreaterThanOrEqualTo(20), "Expected consolidated sea zones.");
+            Assert.That(data.NumStates, Is.GreaterThanOrEqualTo(10), "Expected States/Duchies.");
+            Assert.That(data.NumRegions, Is.GreaterThanOrEqualTo(3), "Expected macro Regions.");
+            Assert.That(data.NumRealms, Is.GreaterThanOrEqualTo(6), "Expected emergent GGS sovereign realms.");
+
+            // Every single cell must belong to a valid 1-based province, and land/sea must never mix inside a province!
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                int pid = data.CellProvinceId[c];
+                Assert.That(pid, Is.GreaterThan(0));
+                Assert.That(pid, Is.LessThanOrEqualTo(data.NumProvinces));
+                ProvinceInfo p = data.Provinces[pid - 1];
+                Assert.That(p.IsSeaZone, Is.EqualTo(!data.CellIsLand[c]), "Province must never mix land and ocean cells.");
+                if (!p.IsSeaZone && !p.IsLake)
+                {
+                    Assert.That(data.CellStateId[c], Is.GreaterThan(0));
+                    Assert.That(data.CellRegionId[c], Is.GreaterThan(0));
+                }
+            }
+
+            // Realms must own multiple provinces & carry meaningful GGS cradle summaries
+            int colonizedProvs = 0;
+            for (int r = 0; r < data.NumRealms; r++)
+            {
+                Assert.That(data.Realms[r].ProvinceCount, Is.GreaterThanOrEqualTo(1));
+                Assert.That(string.IsNullOrEmpty(data.Realms[r].Name), Is.False);
+                Assert.That(string.IsNullOrEmpty(data.Realms[r].CradleSummary), Is.False);
+                colonizedProvs += data.Realms[r].ProvinceCount;
+            }
+            Assert.That(colonizedProvs, Is.GreaterThan(30));
+
+            TestContext.WriteLine(
+                $"[Political 10k] Provinces={data.NumLandProvinces} land + {data.NumSeaZones} sea | " +
+                $"States={data.NumStates} | Regions={data.NumRegions} | Realms={data.NumRealms} (colonized={colonizedProvs} provs) | " +
+                $"TopRealm=\"{data.Realms[0].Name}\" ({data.Realms[0].ProvinceCount} provs, {data.Realms[0].CradleSummary})");
+        }
+
+        [Test]
         public void Benchmark_FullEndToEndWorldGenerationScale()
         {
             int[] sizes = { 10000, 50000, 100000 };
