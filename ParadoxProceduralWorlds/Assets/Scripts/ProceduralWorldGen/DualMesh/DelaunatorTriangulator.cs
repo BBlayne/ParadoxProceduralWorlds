@@ -483,7 +483,7 @@ namespace ProceduralWorldGen.DualMesh
         /// Returns true if point p lies strictly inside the circumcircle of CW triangle (a, b, c) in y-up space.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool InCircleCw(
+        public static bool InCircleCw(
             double ax, double ay,
             double bx, double by,
             double cx, double cy,
@@ -506,7 +506,7 @@ namespace ProceduralWorldGen.DualMesh
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static double CircumradiusSq(
+        public static double CircumradiusSq(
             double ax, double ay,
             double bx, double by,
             double cx, double cy)
@@ -527,7 +527,7 @@ namespace ProceduralWorldGen.DualMesh
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void Circumcenter(
+        public static void Circumcenter(
             double ax, double ay,
             double bx, double by,
             double cx, double cy,
