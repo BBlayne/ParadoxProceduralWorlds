@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using Nothke.Utils;
 using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
 using UnityEngine;
@@ -155,6 +157,87 @@ public class VectorWorldMapRenderer : MonoBehaviour
         _selectionMesh = BuildVectorSelectionMesh(data, selectedCellId);
         _selectionFilter.sharedMesh = _selectionMesh;
         _selectionRenderer.enabled = _selectionMesh != null;
+    }
+
+    /// <summary>
+    /// Renders the entire full-globe vector map (active base layer + active vector overlays,
+    /// cleanly excluding HUD panels) offscreen at high resolution and writes a PNG to <paramref name="filePath"/>.
+    /// </summary>
+    public bool CaptureFullMapToPng(string filePath, int widthPx = 4096, int heightPx = 2048, bool includeSelection = false)
+    {
+        if (!_initialized || _baseFilter == null || _baseFilter.sharedMesh == null || string.IsNullOrEmpty(filePath))
+            return false;
+
+        int w = Mathf.Clamp(widthPx, 512, 8192);
+        int h = Mathf.Clamp(heightPx, 256, 4096);
+
+        // Preserve exact world aspect ratio
+        if (_worldWidth > 0.0 && _worldHeight > 0.0)
+        {
+            h = Mathf.Clamp(Mathf.RoundToInt((float)(w * (_worldHeight / _worldWidth))), 256, 4096);
+        }
+
+        string dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        var rt = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32)
+        {
+            filterMode = FilterMode.Bilinear,
+            antiAliasing = 4
+        };
+        rt.Create();
+
+        // Scale constant-pixel vector strokes proportionally for 4K output (relative to 1080p baseline)
+        float prevOverlayMupp = _overlayMaterial.GetFloat("_MapUnitsPerPixel");
+        float prevSelectMupp = _selectionMaterial.GetFloat("_MapUnitsPerPixel");
+        float strokeScale = Mathf.Max(1.0f, h / 1080f);
+        float exportMupp = (float)(_worldWidth / w) * strokeScale;
+
+        _overlayMaterial.SetFloat("_MapUnitsPerPixel", exportMupp);
+        _selectionMaterial.SetFloat("_MapUnitsPerPixel", exportMupp);
+
+        Matrix4x4 mapToRt = Matrix4x4.Scale(new Vector3(w / (float)_worldWidth, h / (float)_worldHeight, 1f));
+
+        Texture2D tex = null;
+        try
+        {
+            rt.BeginPixelRendering();
+            {
+                GL.Clear(true, true, new Color(0.03f, 0.06f, 0.12f, 1f));
+
+                rt.DrawMesh(_baseFilter.sharedMesh, _baseMaterial, mapToRt);
+
+                if (_overlayRenderer != null && _overlayRenderer.enabled && _overlayFilter.sharedMesh != null)
+                {
+                    rt.DrawMesh(_overlayFilter.sharedMesh, _overlayMaterial, mapToRt);
+                }
+
+                if (includeSelection && _selectionRenderer != null && _selectionRenderer.enabled && _selectionFilter.sharedMesh != null)
+                {
+                    rt.DrawMesh(_selectionFilter.sharedMesh, _selectionMaterial, mapToRt);
+                }
+            }
+
+            tex = new Texture2D(w, h, TextureFormat.RGB24, mipChain: false);
+            tex.ReadPixels(new Rect(0, 0, w, h), 0, 0, recalculateMipMaps: false);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
+
+            rt.EndRendering();
+
+            byte[] png = tex.EncodeToPNG();
+            File.WriteAllBytes(filePath, png);
+            return true;
+        }
+        finally
+        {
+            _overlayMaterial.SetFloat("_MapUnitsPerPixel", prevOverlayMupp);
+            _selectionMaterial.SetFloat("_MapUnitsPerPixel", prevSelectMupp);
+
+            if (tex != null) Destroy(tex);
+            rt.Release();
+            Destroy(rt);
+        }
     }
 
     public void SyncTransformToBounds()

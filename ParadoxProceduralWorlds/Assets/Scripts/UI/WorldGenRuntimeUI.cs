@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
@@ -255,11 +256,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
         // Action buttons
         GameObject actionRow = CreateHorizontalRow(_settingsBody.transform, "ActionRow", 28f, Color.clear, new RectOffset(0, 0, 1, 1));
         CreateButton(actionRow.transform, "Generate World", AccentBtn, 0f, 28f, OnGenerateClicked, flexWidth: 1f);
-        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 72f, 28f, () =>
+        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 62f, 28f, () =>
         {
             var pc = FindAnyObjectByType<PlayerController>();
             if (pc != null) pc.FitMapToView(instant: false);
         });
+        CreateButton(actionRow.transform, "Screenshot", new Color(0.18f, 0.52f, 0.36f, 1.0f), 82f, 28f, OnScreenshotClicked);
 
         // Base Map View Mode
         CreateSectionHeader(_settingsBody.transform, "Map Layers & Overlays");
@@ -607,6 +609,18 @@ public class WorldGenRuntimeUI : MonoBehaviour
             ShowCellWireframe = _toggleWireframe.isOn
         };
         wg.RefreshOverlays();
+    }
+
+    private void OnScreenshotClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+
+        string savedPath = wg.SaveFullMapScreenshot(widthPx: 4096, heightPx: 2048);
+        if (!string.IsNullOrEmpty(savedPath) && _statsText != null)
+        {
+            _statsText.text = $"Saved 4K screenshot:\n{Path.GetFileName(savedPath)}";
+        }
     }
 
     private void OnGenerateClicked()

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Threading.Tasks;
 using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
@@ -528,6 +529,44 @@ public partial class WorldGenerator : MonoBehaviour
 
 		EnsureVectorMapRenderer();
 		_vectorMapRenderer.SetOverlays(CurrentWorld.worldData, OverlayOptions);
+	}
+
+	/// <summary>
+	/// Captures the entire full-globe vector map (cleanly excluding HUD panels) to a high-resolution PNG
+	/// named after the current seed and local date-time under the project's Screenshots folder.
+	/// </summary>
+	public string SaveFullMapScreenshot(int widthPx = 4096, int heightPx = 2048)
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null || _vectorMapRenderer == null)
+			return null;
+
+		string rawSeed = string.IsNullOrWhiteSpace(SeedString) ? "World" : SeedString.Trim();
+		char[] invalid = Path.GetInvalidFileNameChars();
+		var safeChars = new char[rawSeed.Length];
+		for (int i = 0; i < rawSeed.Length; i++)
+		{
+			char ch = rawSeed[i];
+			bool bad = ch == ' ' || Array.IndexOf(invalid, ch) >= 0;
+			safeChars[i] = bad ? '_' : ch;
+		}
+		string safeSeed = new string(safeChars);
+		string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+		string folder = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Screenshots"));
+		Directory.CreateDirectory(folder);
+
+		string fileName = $"{safeSeed}_{timestamp}.png";
+		string fullPath = Path.Combine(folder, fileName);
+		if (File.Exists(fullPath))
+		{
+			fileName = $"{safeSeed}_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.png";
+			fullPath = Path.Combine(folder, fileName);
+		}
+
+		bool ok = _vectorMapRenderer.CaptureFullMapToPng(fullPath, widthPx, heightPx, includeSelection: false);
+		if (!ok) return null;
+
+		Debug.Log($"[WorldGenerator] Saved full-map screenshot ({widthPx}x{heightPx}) to: {fullPath}");
+		return fullPath;
 	}
 
 	/// <summary>Selects a cell, renders crisp vector highlights for the cell + its neighbors, and notifies the Cell Inspector UI.</summary>
