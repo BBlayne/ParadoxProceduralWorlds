@@ -87,6 +87,7 @@ public partial class WorldGenerator : MonoBehaviour
 	private RenderTexture _selectionRT = null;
 	private Mesh _cachedFilledMesh = null;
 	private Vector2Int _lastRenderSize = new Vector2Int(2048, 1024);
+	private VectorWorldMapRenderer _vectorMapRenderer = null;
 
 	public long LastGenerationMs { get; private set; }
 	public int SelectedCellId { get; private set; } = -1;
@@ -260,6 +261,24 @@ public partial class WorldGenerator : MonoBehaviour
 		GenerateWorldWithConfig(config);
 	}
 
+	private void EnsureVectorMapRenderer()
+	{
+		if (_vectorMapRenderer == null)
+		{
+			_vectorMapRenderer = FindAnyObjectByType<VectorWorldMapRenderer>();
+			if (_vectorMapRenderer == null)
+			{
+				var go = new GameObject("VectorWorldMapRenderer");
+				_vectorMapRenderer = go.AddComponent<VectorWorldMapRenderer>();
+			}
+		}
+
+		RectTransform mapRect = mapDisplay != null && mapDisplay.MapDisplayImgTarget != null
+			? mapDisplay.MapDisplayImgTarget.rectTransform
+			: null;
+		_vectorMapRenderer.Initialize(mapRect, Camera.main);
+	}
+
 	public void GenerateWorldWithConfig(WorldGenerationConfig config)
 	{
 		if (CurrentWorld == null)
@@ -268,6 +287,12 @@ public partial class WorldGenerator : MonoBehaviour
 		int mapWidth = Mathf.Max(256, (int)config.WorldWidth);
 		int mapHeight = Mathf.Max(256, (int)config.WorldHeight);
 		_lastRenderSize = new Vector2Int(mapWidth, mapHeight);
+
+		if (mapDisplay != null)
+		{
+			mapDisplay.UpdateMapDisplayRatio(mapWidth, mapHeight);
+		}
+		EnsureVectorMapRenderer();
 
 		if (_cachedFilledMesh != null)
 		{
@@ -294,65 +319,53 @@ public partial class WorldGenerator : MonoBehaviour
 
 		CurrentWorld.worldData = worldData;
 
-		RefreshBaseMapView();
-		RefreshOverlays();
+		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
+		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
+		_vectorMapRenderer.SetOverlays(worldData, OverlayOptions);
 
-		if (bOutputDebugMaps && ContinentMapRT != null)
+		if (bOutputDebugMaps)
 		{
-			SaveMapAsPNG("DualMesh_WorldMap", ContinentMapRT);
+			Texture2D paletteTex = DualMeshUnityMeshBuilder.BuildCellColorTexture(worldData.NumCells, cellColors);
+			RenderTexture exportRT = MapUtils.RenderPolygonalMap(
+				_cachedFilledMesh,
+				_lastRenderSize,
+				paletteTex,
+				TextureGenerator.GetUnlitTextureMaterial(),
+				false);
+			if (exportRT != null)
+			{
+				SaveMapAsPNG("DualMesh_WorldMap", exportRT);
+				ResetRtx(exportRT);
+			}
+			Destroy(paletteTex);
 		}
 
 		WorldEvents.BroadcastWorldMapGenerationFinished();
 	}
 
-	/// <summary>Re-renders the base map palette texture without rebuilding the DualMesh or simulation.</summary>
+	/// <summary>Updates the live GPU vector map's cell palette texture instantaneously without rebuilding geometry.</summary>
 	public void RefreshBaseMapView()
 	{
 		if (CurrentWorld == null || CurrentWorld.worldData == null || _cachedFilledMesh == null)
 			return;
 
-		if (ContinentMapRT != null && ContinentMapRT != PolyMapRT)
-			ResetRtx(ContinentMapRT);
-		ResetRtx(PolyMapRT);
-		PolyMapRT = null;
-		ContinentMapRT = null;
-
+		EnsureVectorMapRenderer();
 		WorldMapData worldData = CurrentWorld.worldData;
 		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
-		Texture2D paletteTex = DualMeshUnityMeshBuilder.BuildCellColorTexture(worldData.NumCells, cellColors);
-
-		ContinentMapRT = MapUtils.RenderPolygonalMap(
-			_cachedFilledMesh,
-			_lastRenderSize,
-			paletteTex,
-			TextureGenerator.GetUnlitTextureMaterial(),
-			false);
-
-		PolyMapRT = ContinentMapRT;
-		UpdateMapDisplayFast(ContinentMapRT, _lastRenderSize);
-		Destroy(paletteTex);
+		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, cellColors);
 	}
 
-	/// <summary>Re-renders stackable tectonic overlays (boundaries, arrows, ancient sutures, hotspots, wireframe).</summary>
+	/// <summary>Rebuilds the live GPU vector overlays (boundaries, arrows, ancient sutures, hotspots, wireframe).</summary>
 	public void RefreshOverlays()
 	{
-		ResetRtx(_overlayRT);
-		_overlayRT = null;
-
-		if (CurrentWorld == null || CurrentWorld.worldData == null || mapDisplay == null)
+		if (CurrentWorld == null || CurrentWorld.worldData == null)
 			return;
 
-		_overlayRT = WorldMapOverlayRenderer.RenderOverlays(CurrentWorld.worldData, _lastRenderSize, OverlayOptions);
-
-		Material uiMat = mapDisplay.MapUIMaterial;
-		if (uiMat != null)
-		{
-			uiMat.SetTexture("_OverlayTex", _overlayRT);
-			uiMat.SetFloat("_HasOverlay", _overlayRT != null ? 1f : 0f);
-		}
+		EnsureVectorMapRenderer();
+		_vectorMapRenderer.SetOverlays(CurrentWorld.worldData, OverlayOptions);
 	}
 
-	/// <summary>Selects a cell, renders its cell+neighbor highlight overlay, and notifies the Cell Inspector UI.</summary>
+	/// <summary>Selects a cell, renders crisp vector highlights for the cell + its neighbors, and notifies the Cell Inspector UI.</summary>
 	public void SelectCell(int cellId)
 	{
 		if (CurrentWorld == null || CurrentWorld.worldData == null || cellId < 0 || cellId >= CurrentWorld.worldData.NumCells)
@@ -362,48 +375,24 @@ public partial class WorldGenerator : MonoBehaviour
 		}
 
 		SelectedCellId = cellId;
-		ResetRtx(_selectionRT);
-		_selectionRT = WorldMapOverlayRenderer.RenderSelectionHighlight(CurrentWorld.worldData, cellId, _lastRenderSize);
-
-		Material uiMat = mapDisplay != null ? mapDisplay.MapUIMaterial : null;
-		if (uiMat != null)
-		{
-			uiMat.SetTexture("_SelectionTex", _selectionRT);
-			uiMat.SetFloat("_HasSelection", _selectionRT != null ? 1f : 0f);
-			uiMat.SetInt("_VertexCount", 0);
-		}
-
+		EnsureVectorMapRenderer();
+		_vectorMapRenderer.SetSelection(CurrentWorld.worldData, cellId);
 		WorldEvents.BroadcastMapCellSelected(cellId);
 	}
 
 	public void ClearSelection()
 	{
 		SelectedCellId = -1;
+		if (_vectorMapRenderer != null)
+		{
+			_vectorMapRenderer.SetSelection(null, -1);
+		}
 		ResetRtx(_selectionRT);
 		_selectionRT = null;
-
-		Material uiMat = mapDisplay != null ? mapDisplay.MapUIMaterial : null;
-		if (uiMat != null)
-		{
-			uiMat.SetFloat("_HasSelection", 0f);
-			uiMat.SetInt("_VertexCount", 0);
-		}
+		ResetRtx(_overlayRT);
+		_overlayRT = null;
 
 		WorldEvents.BroadcastMapCellSelected(-1);
-	}
-
-	private void UpdateMapDisplayFast(RenderTexture inMapRtx, Vector2Int inWorldSizes)
-	{
-		if (mapDisplay == null || inMapRtx == null || mapDisplay.MapDisplayImgTarget == null)
-			return;
-
-		inMapRtx.filterMode = FilterMode.Point;
-		mapDisplay.MapDisplayImgTarget.texture = inMapRtx;
-		if (mapDisplay.MapUIMaterial != null)
-		{
-			mapDisplay.MapUIMaterial.SetTexture("_MainTex", inMapRtx);
-		}
-		mapDisplay.UpdateMapDisplayRatio(inWorldSizes.x, inWorldSizes.y);
 	}
 
 	public void GenerateWorld()

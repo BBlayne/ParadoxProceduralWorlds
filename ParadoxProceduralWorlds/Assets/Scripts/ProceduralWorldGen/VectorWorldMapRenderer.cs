@@ -1,0 +1,570 @@
+using System;
+using System.Collections.Generic;
+using ProceduralWorldGen.DualMesh;
+using ProceduralWorldGen.Simulation;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.UI;
+
+/// <summary>
+/// Live GPU vector map renderer for <see cref="DualMesh"/> + <see cref="WorldMapData"/>.
+/// Renders the Voronoi polygons, color-coded tectonic boundaries, ancient sutures, plate direction arrows,
+/// volcanic hotspots, Voronoi wireframe, and selected cell+neighbor highlights directly as hardware-rasterized
+/// GPU meshes in World Space (aligned 1:1 with the map RawImage bounds).
+///
+/// Strokes, arrows, and markers extrude in screen-pixel space via <c>Unlit/MapVectorOverlay</c>, keeping
+/// lines razor-sharp and constant pixel thickness at any zoom level (SVG-like infinite zoom with zero CPU rebuilds).
+/// </summary>
+public class VectorWorldMapRenderer : MonoBehaviour
+{
+    private MeshFilter _baseFilter;
+    private MeshRenderer _baseRenderer;
+    private Material _baseMaterial;
+    private Texture2D _paletteTexture;
+
+    private MeshFilter _overlayFilter;
+    private MeshRenderer _overlayRenderer;
+    private Material _overlayMaterial;
+    private Mesh _overlayMesh;
+
+    private MeshFilter _selectionFilter;
+    private MeshRenderer _selectionRenderer;
+    private Material _selectionMaterial;
+    private Mesh _selectionMesh;
+
+    private RectTransform _boundsTarget;
+    private Camera _camera;
+    private double _worldWidth = 2048.0;
+    private double _worldHeight = 1024.0;
+    private bool _initialized;
+
+    public void Initialize(RectTransform mapBoundsRect, Camera targetCamera)
+    {
+        _boundsTarget = mapBoundsRect;
+        _camera = targetCamera != null ? targetCamera : Camera.main;
+
+        if (!_initialized)
+        {
+            Shader baseShader = Shader.Find("Unlit/MapVectorBase");
+            if (baseShader == null)
+                baseShader = Resources.Load<Shader>("Shaders/MapVectorBase");
+            if (baseShader == null)
+                baseShader = Shader.Find("Unlit/Texture");
+
+            Shader overlayShader = Shader.Find("Unlit/MapVectorOverlay");
+            if (overlayShader == null)
+                overlayShader = Resources.Load<Shader>("Shaders/MapVectorOverlay");
+            if (overlayShader == null)
+                overlayShader = Shader.Find("Sprites/Default");
+
+            _baseMaterial = new Material(baseShader);
+            _overlayMaterial = new Material(overlayShader);
+            _selectionMaterial = new Material(overlayShader);
+
+            (_baseFilter, _baseRenderer) = CreateLayerObject("VectorBaseLayer", 0f, _baseMaterial, sortingOrder: 1);
+            (_overlayFilter, _overlayRenderer) = CreateLayerObject("VectorOverlayLayer", -0.05f, _overlayMaterial, sortingOrder: 2);
+            (_selectionFilter, _selectionRenderer) = CreateLayerObject("VectorSelectionLayer", -0.10f, _selectionMaterial, sortingOrder: 3);
+
+            _initialized = true;
+        }
+
+        // Keep the scene's OutputImage RawImage as an invisible click/bounds proxy so raycasts & camera bounds stay intact
+        if (_boundsTarget != null)
+        {
+            var rawImg = _boundsTarget.GetComponent<RawImage>();
+            if (rawImg != null)
+            {
+                rawImg.color = Color.clear;
+                rawImg.raycastTarget = true;
+            }
+        }
+
+        SyncTransformToBounds();
+    }
+
+    public void SetBaseMeshAndPalette(DualMesh mesh, Mesh filledMesh, Color32[] cellColors)
+    {
+        if (!_initialized || mesh == null || filledMesh == null)
+            return;
+
+        _worldWidth = mesh.WorldWidth;
+        _worldHeight = mesh.WorldHeight;
+
+        _baseFilter.sharedMesh = filledMesh;
+
+        if (_paletteTexture != null)
+            Destroy(_paletteTexture);
+
+        _paletteTexture = DualMeshUnityMeshBuilder.BuildCellColorTexture(mesh.NumCells, cellColors);
+        _baseMaterial.SetTexture("_MainTex", _paletteTexture);
+        _baseMaterial.SetFloat("_WorldWidth", (float)_worldWidth);
+        _baseMaterial.SetFloat("_WorldHeight", (float)_worldHeight);
+
+        _overlayMaterial.SetFloat("_WorldWidth", (float)_worldWidth);
+        _overlayMaterial.SetFloat("_WorldHeight", (float)_worldHeight);
+        _selectionMaterial.SetFloat("_WorldWidth", (float)_worldWidth);
+        _selectionMaterial.SetFloat("_WorldHeight", (float)_worldHeight);
+
+        SyncTransformToBounds();
+    }
+
+    public void UpdatePaletteOnly(int numCells, Color32[] cellColors)
+    {
+        if (!_initialized || cellColors == null)
+            return;
+
+        if (_paletteTexture != null)
+            Destroy(_paletteTexture);
+
+        _paletteTexture = DualMeshUnityMeshBuilder.BuildCellColorTexture(numCells, cellColors);
+        _baseMaterial.SetTexture("_MainTex", _paletteTexture);
+    }
+
+    public void SetOverlays(WorldMapData data, MapOverlayOptions options)
+    {
+        if (!_initialized) return;
+
+        if (_overlayMesh != null)
+        {
+            Destroy(_overlayMesh);
+            _overlayMesh = null;
+        }
+
+        _overlayMesh = BuildVectorOverlayMesh(data, options);
+        _overlayFilter.sharedMesh = _overlayMesh;
+        _overlayRenderer.enabled = _overlayMesh != null;
+    }
+
+    public void SetSelection(WorldMapData data, int selectedCellId)
+    {
+        if (!_initialized) return;
+
+        if (_selectionMesh != null)
+        {
+            Destroy(_selectionMesh);
+            _selectionMesh = null;
+        }
+
+        if (data == null || data.Mesh == null || selectedCellId < 0 || selectedCellId >= data.NumCells)
+        {
+            _selectionFilter.sharedMesh = null;
+            _selectionRenderer.enabled = false;
+            return;
+        }
+
+        _selectionMesh = BuildVectorSelectionMesh(data, selectedCellId);
+        _selectionFilter.sharedMesh = _selectionMesh;
+        _selectionRenderer.enabled = _selectionMesh != null;
+    }
+
+    public void SyncTransformToBounds()
+    {
+        if (_boundsTarget == null || _worldWidth <= 0.0 || _worldHeight <= 0.0)
+            return;
+
+        Vector3[] corners = new Vector3[4];
+        _boundsTarget.GetWorldCorners(corners);
+
+        float rectW = Mathf.Abs(corners[2].x - corners[0].x);
+        float rectH = Mathf.Abs(corners[2].y - corners[0].y);
+        if (rectW < 1e-4f || rectH < 1e-4f)
+            return;
+
+        transform.position = new Vector3(corners[0].x, corners[0].y, corners[0].z);
+        transform.rotation = Quaternion.identity;
+        transform.localScale = new Vector3(rectW / (float)_worldWidth, rectH / (float)_worldHeight, 1f);
+    }
+
+    private void LateUpdate()
+    {
+        if (!_initialized) return;
+
+        if (_camera == null)
+            _camera = Camera.main;
+        if (_camera == null) return;
+
+        SyncTransformToBounds();
+
+        // Update screen-space pixel scaling uniform so all vector strokes/arrows stay crisp at any zoom
+        float worldUnitsPerPixel = (2f * _camera.orthographicSize) / Mathf.Max(1, Screen.height);
+        float scaleX = Mathf.Max(1e-5f, Mathf.Abs(transform.lossyScale.x));
+        float mapUnitsPerPixel = worldUnitsPerPixel / scaleX;
+
+        _overlayMaterial.SetFloat("_MapUnitsPerPixel", mapUnitsPerPixel);
+        _selectionMaterial.SetFloat("_MapUnitsPerPixel", mapUnitsPerPixel);
+    }
+
+    private void OnDestroy()
+    {
+        if (_paletteTexture != null) Destroy(_paletteTexture);
+        if (_overlayMesh != null) Destroy(_overlayMesh);
+        if (_selectionMesh != null) Destroy(_selectionMesh);
+        if (_baseMaterial != null) Destroy(_baseMaterial);
+        if (_overlayMaterial != null) Destroy(_overlayMaterial);
+        if (_selectionMaterial != null) Destroy(_selectionMaterial);
+    }
+
+    private (MeshFilter, MeshRenderer) CreateLayerObject(string layerName, float zOffset, Material mat, int sortingOrder)
+    {
+        var go = new GameObject(layerName);
+        go.transform.SetParent(transform, false);
+        go.transform.localPosition = new Vector3(0f, 0f, zOffset);
+        go.transform.localRotation = Quaternion.identity;
+        go.transform.localScale = Vector3.one;
+
+        var mf = go.AddComponent<MeshFilter>();
+        var mr = go.AddComponent<MeshRenderer>();
+        mr.sharedMaterial = mat;
+        mr.shadowCastingMode = ShadowCastingMode.Off;
+        mr.receiveShadows = false;
+        mr.sortingOrder = sortingOrder;
+        return (mf, mr);
+    }
+
+    #region Vector Mesh Builders (Constant-Pixel Screen-Space Extrusion)
+
+    private static Mesh BuildVectorOverlayMesh(WorldMapData data, MapOverlayOptions options)
+    {
+        if (data == null || data.Mesh == null) return null;
+
+        bool anyEnabled = options.ShowPlateBoundaries || options.ShowPlateArrows ||
+                          options.ShowAncientSutures || options.ShowHotspots || options.ShowCellWireframe;
+        if (!anyEnabled) return null;
+
+        DualMesh mesh = data.Mesh;
+        var verts = new List<Vector3>(16384);
+        var normals = new List<Vector3>(16384);
+        var uvs = new List<Vector2>(16384);
+        var cols = new List<Color32>(16384);
+        var tris = new List<int>(24576);
+        double halfW = mesh.WorldWidth * 0.5;
+
+        // 1. Voronoi wireframe (always crisp 0.9 px wide at any zoom!)
+        if (options.ShowCellWireframe)
+        {
+            Color32 wireCol = new Color32(255, 255, 255, 58);
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                mesh.GetEdgeTriangles(e, out int tA, out int tB);
+                if (tB < 0) continue;
+                Point2D a = mesh.TriangleCentroids[tA];
+                Point2D b = mesh.TriangleCentroids[tB];
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 0.9f, wireCol);
+            }
+        }
+
+        // 2. Ancient orogeny craton sutures (2.2 px purple)
+        if (options.ShowAncientSutures)
+        {
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                if (!data.EdgeIsAncientSuture[e]) continue;
+                mesh.GetEdgeCells(e, out int cA, out int cB);
+                Point2D a = mesh.CellSites[cA];
+                Point2D b = mesh.CellSites[cB];
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 2.2f, WorldMapOverlayRenderer.ColorAncientSuture);
+            }
+        }
+
+        // 3. Color-coded active tectonic plate boundaries (3.0 px crisp screen stroke)
+        if (options.ShowPlateBoundaries)
+        {
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                PlateBoundaryType bType = data.EdgePlateBoundary[e];
+                if (bType == PlateBoundaryType.None) continue;
+
+                mesh.GetEdgeTriangles(e, out int tA, out int tB);
+                if (tB < 0) continue;
+
+                Point2D a = mesh.TriangleCentroids[tA];
+                Point2D b = mesh.TriangleCentroids[tB];
+                Color32 color = WorldMapOverlayRenderer.GetBoundaryColor(bType);
+                AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, a, b, halfW, pixelWidth: 3.0f, color);
+            }
+        }
+
+        // 4. Volcanic hotspots & trailing island/seamount chains
+        if (options.ShowHotspots && data.Hotspots != null)
+        {
+            for (int h = 0; h < data.Hotspots.Length; h++)
+            {
+                HotspotTrack track = data.Hotspots[h];
+                if (track.TrackPositions != null && track.TrackPositions.Length > 1)
+                {
+                    for (int s = 0; s < track.TrackPositions.Length - 1; s++)
+                    {
+                        Point2D p0 = track.TrackPositions[s];
+                        Point2D p1 = track.TrackPositions[s + 1];
+                        float fade = 1f - (float)s / track.TrackPositions.Length;
+                        byte alpha = (byte)Mathf.Clamp(Mathf.RoundToInt(235f * fade), 65, 235);
+                        AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, p0, p1, halfW, pixelWidth: 2.2f, new Color32(255, 165, 60, alpha));
+                        AppendScreenDiamond(verts, normals, uvs, cols, tris, p1, pixelRadius: 3.5f + 2.5f * fade, new Color32(255, 140, 50, alpha));
+                    }
+                }
+
+                // Active mantle plume head (dark halo + vivid magenta core)
+                AppendScreenDiamond(verts, normals, uvs, cols, tris, track.PlumePosition, pixelRadius: 8.5f, new Color32(15, 10, 22, 240));
+                AppendScreenDiamond(verts, normals, uvs, cols, tris, track.PlumePosition, pixelRadius: 5.8f, WorldMapOverlayRenderer.ColorHotspotPlume);
+            }
+        }
+
+        // 5. Spherical Euler-pole plate direction arrows (crisp constant pixel size at any zoom!)
+        if (options.ShowPlateArrows)
+        {
+            int colsGrid = 14;
+            int rowsGrid = 7;
+
+            for (int r = 0; r < rowsGrid; r++)
+            {
+                double y = ((r + 0.5) / rowsGrid) * mesh.WorldHeight;
+                for (int c = 0; c < colsGrid; c++)
+                {
+                    double x = ((c + 0.5) / colsGrid) * mesh.WorldWidth;
+                    int cellId = mesh.FindNearestCell(new Point2D(x, y));
+                    if (cellId < 0) continue;
+
+                    float vx = data.CellPlateVelX[cellId];
+                    float vy = data.CellPlateVelY[cellId];
+                    float speed = Mathf.Sqrt(vx * vx + vy * vy);
+                    if (speed < 0.05f) continue;
+
+                    float pxLen = 28f * Mathf.Clamp(speed, 0.40f, 1.35f);
+                    Vector2 dir = new Vector2(vx / speed, vy / speed);
+                    Point2D center = new Point2D(x, y);
+
+                    AppendScreenArrow(verts, normals, uvs, cols, tris, center, dir, pxLen + 4f, stemPxWidth: 4.8f, new Color32(12, 16, 24, 225));
+                    AppendScreenArrow(verts, normals, uvs, cols, tris, center, dir, pxLen, stemPxWidth: 2.4f, new Color32(250, 252, 255, 245));
+                }
+            }
+        }
+
+        return FinalizeVectorMesh(verts, normals, uvs, cols, tris, mesh.WorldWidth, mesh.WorldHeight, "DualMesh_VectorOverlays");
+    }
+
+    private static Mesh BuildVectorSelectionMesh(WorldMapData data, int selectedCellId)
+    {
+        DualMesh mesh = data.Mesh;
+        var verts = new List<Vector3>(256);
+        var normals = new List<Vector3>(256);
+        var uvs = new List<Vector2>(256);
+        var cols = new List<Color32>(256);
+        var tris = new List<int>(512);
+
+        Span<int> neighbors = stackalloc int[64];
+        int nCount = mesh.GetCellNeighbors(selectedCellId, neighbors);
+        int limit = Math.Min(nCount, neighbors.Length);
+
+        Color32 nbFill = new Color32(40, 225, 255, 115);
+        Color32 nbBorder = new Color32(130, 245, 255, 245);
+        for (int i = 0; i < limit; i++)
+        {
+            AppendVectorCellHighlight(mesh, neighbors[i], verts, normals, uvs, cols, tris, nbFill, nbBorder, borderPx: 2.0f);
+        }
+
+        Color32 selFill = new Color32(255, 210, 35, 165);
+        Color32 selBorder = new Color32(255, 55, 45, 255);
+        AppendVectorCellHighlight(mesh, selectedCellId, verts, normals, uvs, cols, tris, selFill, selBorder, borderPx: 3.0f);
+
+        return FinalizeVectorMesh(verts, normals, uvs, cols, tris, mesh.WorldWidth, mesh.WorldHeight, "DualMesh_VectorSelection");
+    }
+
+    private static void AppendVectorCellHighlight(
+        DualMesh mesh,
+        int cellId,
+        List<Vector3> verts,
+        List<Vector3> normals,
+        List<Vector2> uvs,
+        List<Color32> cols,
+        List<int> tris,
+        Color32 fillColor,
+        Color32 borderColor,
+        float borderPx)
+    {
+        Span<Point2D> poly = stackalloc Point2D[64];
+        int count = mesh.GetCellPolygon(cellId, poly);
+        if (count < 3 || count > poly.Length) return;
+
+        AppendMapSpaceFilledPoly(verts, normals, uvs, cols, tris, poly, count, 0.0, fillColor);
+        AppendPolyScreenOutline(verts, normals, uvs, cols, tris, poly, count, 0.0, borderPx, borderColor);
+
+        if (mesh.IsCylindrical)
+        {
+            double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                if (poly[i].X < minX) minX = poly[i].X;
+                if (poly[i].X > maxX) maxX = poly[i].X;
+            }
+            if (minX < 0.0)
+            {
+                AppendMapSpaceFilledPoly(verts, normals, uvs, cols, tris, poly, count, mesh.WorldWidth, fillColor);
+                AppendPolyScreenOutline(verts, normals, uvs, cols, tris, poly, count, mesh.WorldWidth, borderPx, borderColor);
+            }
+            else if (maxX > mesh.WorldWidth)
+            {
+                AppendMapSpaceFilledPoly(verts, normals, uvs, cols, tris, poly, count, -mesh.WorldWidth, fillColor);
+                AppendPolyScreenOutline(verts, normals, uvs, cols, tris, poly, count, -mesh.WorldWidth, borderPx, borderColor);
+            }
+        }
+    }
+
+    private static void AppendMapSpaceFilledPoly(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Span<Point2D> poly, int count, double shiftX, Color32 color)
+    {
+        int baseIdx = verts.Count;
+        for (int i = 0; i < count; i++)
+        {
+            verts.Add(new Vector3((float)(poly[i].X + shiftX), (float)poly[i].Y, 0f));
+            normals.Add(Vector3.zero);
+            uvs.Add(Vector2.zero); // mode 0 = map-space filled geometry
+            cols.Add(color);
+        }
+        for (int j = 1; j < count - 1; j++)
+        {
+            tris.Add(baseIdx);
+            tris.Add(baseIdx + j + 1);
+            tris.Add(baseIdx + j);
+        }
+    }
+
+    private static void AppendPolyScreenOutline(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Span<Point2D> poly, int count, double shiftX, float pixelWidth, Color32 color)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            Point2D a = new Point2D(poly[i].X + shiftX, poly[i].Y);
+            Point2D b = new Point2D(poly[(i + 1) % count].X + shiftX, poly[(i + 1) % count].Y);
+            AppendScreenStroke(verts, normals, uvs, cols, tris, a, b, pixelWidth, color);
+        }
+    }
+
+    private static void AppendWrappedScreenStroke(
+        DualMesh mesh,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D a, Point2D b, double halfW, float pixelWidth, Color32 color)
+    {
+        if (mesh.IsCylindrical && Math.Abs(a.X - b.X) > halfW)
+        {
+            Point2D bNearA = a.X < b.X ? new Point2D(b.X - mesh.WorldWidth, b.Y) : new Point2D(b.X + mesh.WorldWidth, b.Y);
+            Point2D aNearB = b.X < a.X ? new Point2D(a.X - mesh.WorldWidth, a.Y) : new Point2D(a.X + mesh.WorldWidth, a.Y);
+            AppendScreenStroke(verts, normals, uvs, cols, tris, a, bNearA, pixelWidth, color);
+            AppendScreenStroke(verts, normals, uvs, cols, tris, aNearB, b, pixelWidth, color);
+        }
+        else
+        {
+            AppendScreenStroke(verts, normals, uvs, cols, tris, a, b, pixelWidth, color);
+        }
+    }
+
+    /// <summary>
+    /// Emits a quad anchored at exact map points a..b whose width extrudes in screen pixels
+    /// inside the vertex shader (constant pixel thickness at any zoom level).
+    /// </summary>
+    private static void AppendScreenStroke(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D a, Point2D b, float pixelWidth, Color32 color)
+    {
+        float dx = (float)(b.X - a.X);
+        float dy = (float)(b.Y - a.Y);
+        float len = Mathf.Sqrt(dx * dx + dy * dy);
+        if (len < 1e-5f) return;
+
+        float halfPx = pixelWidth * 0.5f;
+        Vector3 nPos = new Vector3((-dy / len) * halfPx, (dx / len) * halfPx, 0f);
+        Vector3 nNeg = -nPos;
+
+        Vector3 va = new Vector3((float)a.X, (float)a.Y, 0f);
+        Vector3 vb = new Vector3((float)b.X, (float)b.Y, 0f);
+        Vector2 mode = new Vector2(1f, 0f);
+
+        int idx = verts.Count;
+        verts.Add(va); normals.Add(nPos); uvs.Add(mode); cols.Add(color);
+        verts.Add(va); normals.Add(nNeg); uvs.Add(mode); cols.Add(color);
+        verts.Add(vb); normals.Add(nNeg); uvs.Add(mode); cols.Add(color);
+        verts.Add(vb); normals.Add(nPos); uvs.Add(mode); cols.Add(color);
+
+        tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 1);
+        tris.Add(idx); tris.Add(idx + 3); tris.Add(idx + 2);
+    }
+
+    private static void AppendScreenDiamond(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D center, float pixelRadius, Color32 color)
+    {
+        Vector3 c = new Vector3((float)center.X, (float)center.Y, 0f);
+        Vector2 mode = new Vector2(1f, 0f);
+
+        int idx = verts.Count;
+        verts.Add(c); normals.Add(new Vector3(0f, pixelRadius, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(pixelRadius, 0f, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(0f, -pixelRadius, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(-pixelRadius, 0f, 0f)); uvs.Add(mode); cols.Add(color);
+
+        tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+        tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 3);
+    }
+
+    private static void AppendScreenArrow(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D center, Vector2 dir, float totalPxLen, float stemPxWidth, Color32 color)
+    {
+        Vector3 c = new Vector3((float)center.X, (float)center.Y, 0f);
+        Vector2 mode = new Vector2(1f, 0f);
+        Vector2 perp = new Vector2(-dir.y, dir.x);
+
+        float halfLen = totalPxLen * 0.5f;
+        float headLen = totalPxLen * 0.38f;
+        float stemHalf = stemPxWidth * 0.5f;
+        float headHalf = stemPxWidth * 1.95f;
+
+        Vector2 tail = -dir * halfLen;
+        Vector2 headBase = dir * (halfLen - headLen);
+        Vector2 tip = dir * halfLen;
+
+        // Stem quad
+        int idx = verts.Count;
+        verts.Add(c); normals.Add(tail + perp * stemHalf); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(tail - perp * stemHalf); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(headBase - perp * stemHalf); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(headBase + perp * stemHalf); uvs.Add(mode); cols.Add(color);
+
+        tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 1);
+        tris.Add(idx); tris.Add(idx + 3); tris.Add(idx + 2);
+
+        // Arrowhead triangle
+        int hIdx = verts.Count;
+        verts.Add(c); normals.Add(headBase + perp * headHalf); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(headBase - perp * headHalf); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(tip); uvs.Add(mode); cols.Add(color);
+
+        tris.Add(hIdx); tris.Add(hIdx + 2); tris.Add(hIdx + 1);
+    }
+
+    private static Mesh FinalizeVectorMesh(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        double worldWidth, double worldHeight, string name)
+    {
+        if (verts.Count == 0 || tris.Count == 0)
+            return null;
+
+        var mesh = new Mesh { name = name };
+        if (verts.Count > 65535)
+            mesh.indexFormat = IndexFormat.UInt32;
+
+        mesh.SetVertices(verts);
+        mesh.SetNormals(normals);
+        mesh.SetUVs(0, uvs);
+        mesh.SetColors(cols);
+        mesh.SetTriangles(tris, 0);
+        // Generous map-wide bounds prevent frustum culling from clipping screen-space extruded strokes/arrows
+        mesh.bounds = new Bounds(
+            new Vector3((float)(worldWidth * 0.5), (float)(worldHeight * 0.5), 0f),
+            new Vector3((float)worldWidth * 1.2f, (float)worldHeight * 1.2f, 10f));
+        return mesh;
+    }
+
+    #endregion
+}

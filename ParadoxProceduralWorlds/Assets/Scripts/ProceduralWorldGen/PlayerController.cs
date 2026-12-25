@@ -151,7 +151,7 @@ public partial class PlayerController : MonoBehaviour
         float fitSize = Mathf.Max(worldH * 0.5f, (worldW * 0.5f) / aspect) * 1.05f;
 
         maxZoom = fitSize * 1.35f;
-        minZoom = Mathf.Max(0.05f, fitSize * 0.025f);
+        minZoom = Mathf.Max(0.01f, fitSize * 0.004f);
 
         Vector3 targetPos = new Vector3(center.x, center.y, transform.position.z);
         if (instant)
@@ -184,7 +184,7 @@ public partial class PlayerController : MonoBehaviour
         float aspect = Mathf.Max(0.1f, m_MainCamera.aspect);
         float fitSize = Mathf.Max(worldH * 0.5f, (worldW * 0.5f) / aspect) * 1.05f;
         maxZoom = fitSize * 1.35f;
-        minZoom = Mathf.Max(0.05f, fitSize * 0.025f);
+        minZoom = Mathf.Max(0.01f, fitSize * 0.004f);
     }
 
     private RectTransform GetMapBoundsRect()
