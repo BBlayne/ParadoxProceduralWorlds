@@ -2,9 +2,9 @@
 using UnityEngine;
 
 #if UNITY_6000_7_OR_NEWER
-[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
 #endif
-public static partial class NoiseS3D {
+public static class NoiseS3D {
 	
 	private static int seed_;
 	

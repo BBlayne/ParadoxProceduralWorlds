@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using UnityEngine;
 
 #if UNITY_6000_7_OR_NEWER
-[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
 #endif
-public static partial class WorldNoise3D
+public static class WorldNoise3D
 {
 	private static int seed_;
 
