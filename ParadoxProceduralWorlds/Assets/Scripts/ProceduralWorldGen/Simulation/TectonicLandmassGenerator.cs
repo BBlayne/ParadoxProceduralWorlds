@@ -43,7 +43,7 @@ namespace ProceduralWorldGen.Simulation
             // Stage 1: 3-tier plates & Euler-pole spherical drift
             RunTectonicPlatesStage(data);
 
-            // Stage 2: Accreted cratons, crust-aware boundaries (with subduction barbs), ancient orogeny, hotspots, & sea-level solve
+            // Stage 2: Accreted cratons, crust-aware boundaries (with subduction barbs), ancient orogeny, hotspots, ancient impacts & sea-level solve
             RunContinentsAndOrogenyStage(data, triangulator);
 
             // Stage 3: Prevailing planetary wind belts & orographic rainfall (windward rain + rain shadows)
@@ -52,8 +52,11 @@ namespace ProceduralWorldGen.Simulation
             // Stage 4: Paleoclimate glaciation (fjords & glacial scour) + stream-power fluvial erosion
             RunGlaciationAndErosionStage(data);
 
-            // Stage 5: Final Priority-Flood lakes, Voronoi-edge rivers, watersheds, riparian moisture, & biomes
+            // Stage 5: Recent impact craters, final Priority-Flood lakes, Voronoi-edge rivers, watersheds, & biomes
             RunHydrologyAndBiomesStage(data);
+
+            // Stage 6: Volcanism, sub-cell micro-island archipelagos, natural soil fertility & geological resources
+            RunGeologyAndResourcesStage(data);
 
             return data;
         }
@@ -74,6 +77,8 @@ namespace ProceduralWorldGen.Simulation
             GenerateHotspots(data, rng);
             GenerateContinuousElevationAndSliceSeaLevel(data, baseCrustField);
             RefreshLandmassesCoastlinesAndClimate(data);
+            // Apply ancient extinction-class giant meteoric impacts before erosion/glaciation so they weather naturally
+            GeologyAndResourcesSimulator.ApplyAncientImpactCraters(data);
         }
 
         public static void RunClimateAndRainfallStage(WorldMapData data)
@@ -88,7 +93,14 @@ namespace ProceduralWorldGen.Simulation
 
         public static void RunHydrologyAndBiomesStage(WorldMapData data)
         {
+            // Apply younger recent impacts after erosion so rims remain crisp and can capture crater lakes
+            GeologyAndResourcesSimulator.ApplyRecentImpactCraters(data);
             ClimateAndHydrologySimulator.RunHydrologyAndBiomes(data);
+        }
+
+        public static void RunGeologyAndResourcesStage(WorldMapData data)
+        {
+            GeologyAndResourcesSimulator.RunGeologyAndResourcesStage(data);
         }
 
         private static Point2D[] GenerateSites(WorldGenerationConfig config)

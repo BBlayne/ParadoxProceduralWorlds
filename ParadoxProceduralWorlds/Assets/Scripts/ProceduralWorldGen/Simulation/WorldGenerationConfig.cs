@@ -70,6 +70,12 @@ namespace ProceduralWorldGen.Simulation
         public float FluvialErosionStrength;
         /// <summary>Strength of Pleistocene glacial ice sheets, fjord carving, and glacial lakes (0..1).</summary>
         public float GlaciationIntensity;
+        /// <summary>Density of sub-cell micro-island archipelagos, coastal skerries, and volcanic atolls (0..1).</summary>
+        public float ArchipelagoDensity;
+        /// <summary>Frequency of ancient extinction-class &amp; recent meteoric impact craters (0..1).</summary>
+        public float ImpactCraterFrequency;
+        /// <summary>When true, adds rare fantasy ores (Mithril, Adamantite, StarMetal) tied to deep mountains &amp; meteoric impacts.</summary>
+        public bool IncludeFantasyResources;
 
         public static WorldGenerationConfig FromPreset(
             WorldPreset preset,
@@ -105,7 +111,10 @@ namespace ProceduralWorldGen.Simulation
                 PlateCohesionBias = 0.45f,
                 RainfallIntensity = 0.68f,
                 FluvialErosionStrength = 0.60f,
-                GlaciationIntensity = 0.62f
+                GlaciationIntensity = 0.62f,
+                ArchipelagoDensity = 0.72f,
+                ImpactCraterFrequency = 0.55f,
+                IncludeFantasyResources = false
             };
 
             switch (preset)
@@ -168,6 +177,7 @@ namespace ProceduralWorldGen.Simulation
                     cfg.AncientOrogenyStrength = 0.25f;
                     cfg.AncientOrogenyEpochs = 1;
                     cfg.NumHotspots = 12;
+                    cfg.ArchipelagoDensity = 0.95f;
                     cfg.PlateCohesionBias = 0.25f;
                     break;
             }

@@ -310,8 +310,10 @@ public class VectorWorldMapRenderer : MonoBehaviour
     {
         if (data == null || data.Mesh == null) return null;
 
-        bool anyEnabled = options.ShowRivers || options.ShowPlateBoundaries || options.ShowPlateArrows ||
-                          options.ShowAncientSutures || options.ShowHotspots || options.ShowWindArrows || options.ShowCellWireframe;
+        bool anyEnabled = options.ShowMicroIslands || options.ShowRivers || options.ShowPlateBoundaries ||
+                          options.ShowPlateArrows || options.ShowAncientSutures || options.ShowHotspots ||
+                          options.ShowImpactCraters || options.ShowVolcanoes || options.ShowResources ||
+                          options.ShowWindArrows || options.ShowCellWireframe;
         if (!anyEnabled) return null;
 
         DualMesh mesh = data.Mesh;
@@ -321,6 +323,29 @@ public class VectorWorldMapRenderer : MonoBehaviour
         var cols = new List<Color32>(32768);
         var tris = new List<int>(49152);
         double halfW = mesh.WorldWidth * 0.5;
+
+        // 0. Sub-Cell Micro-Island Archipelagos, Volcanic Atolls, & Fjord Skerries (true map-space vector polygons!)
+        if (options.ShowMicroIslands && data.MicroIslands != null && data.MicroIslands.Length > 0)
+        {
+            for (int i = 0; i < data.MicroIslands.Length; i++)
+            {
+                MicroIsland isl = data.MicroIslands[i];
+                float temp = (isl.CellId >= 0 && isl.CellId < data.NumCells) ? data.CellTemperature[isl.CellId] : 0.5f;
+                Color32 reefCol = isl.Archetype == 2
+                    ? new Color32(46, 108, 148, 175)
+                    : new Color32(52, 168, 198, 185);
+                Color32 landCol;
+                if (isl.Archetype == 1 || isl.Archetype == 3) // Volcanic arc / hotspot islet
+                    landCol = temp > 0.55f ? new Color32(62, 134, 68, 255) : new Color32(106, 114, 88, 255);
+                else if (isl.Archetype == 2) // Glaciated fjord skerry
+                    landCol = new Color32(118, 126, 114, 255);
+                else // Continental shelf archipelago
+                    landCol = temp > 0.65f ? new Color32(94, 152, 74, 255) : new Color32(82, 134, 72, 255);
+
+                AppendOrganicMicroIsland(mesh, verts, normals, uvs, cols, tris, isl, scaleMult: 1.42f, reefCol);
+                AppendOrganicMicroIsland(mesh, verts, normals, uvs, cols, tris, isl, scaleMult: 1.0f, landCol);
+            }
+        }
 
         // 1. Voronoi wireframe (always crisp 0.9 px wide at any zoom!)
         if (options.ShowCellWireframe)
@@ -496,7 +521,171 @@ public class VectorWorldMapRenderer : MonoBehaviour
             }
         }
 
+        // 7. Meteoric Impact Crater Rings (Ancient Giant Extinction Scars + Recent Major/Minor Craters)
+        if (options.ShowImpactCraters && data.ImpactCraters != null && data.ImpactCraters.Length > 0)
+        {
+            Color32 darkCase = new Color32(12, 10, 20, 200);
+            for (int i = 0; i < data.ImpactCraters.Length; i++)
+            {
+                ImpactCrater cr = data.ImpactCraters[i];
+                Color32 ringCol = cr.AgeTier == CraterAgeTier.AncientGiant
+                    ? new Color32(215, 130, 255, 220)
+                    : (cr.AgeTier == CraterAgeTier.RecentMajor ? new Color32(255, 235, 130, 235) : new Color32(225, 225, 240, 195));
+                float widthPx = cr.AgeTier == CraterAgeTier.AncientGiant ? 2.4f : (cr.AgeTier == CraterAgeTier.RecentMajor ? 2.0f : 1.5f);
+                int segs = cr.AgeTier == CraterAgeTier.AncientGiant ? 36 : 22;
+
+                AppendWrappedCraterRing(mesh, verts, normals, uvs, cols, tris, cr.Position, cr.RadiusWorld, segs, halfW, widthPx + 1.4f, darkCase, dashed: cr.AgeTier == CraterAgeTier.AncientGiant);
+                AppendWrappedCraterRing(mesh, verts, normals, uvs, cols, tris, cr.Position, cr.RadiusWorld, segs, halfW, widthPx, ringCol, dashed: cr.AgeTier == CraterAgeTier.AncientGiant);
+            }
+        }
+
+        // 8. Discrete Volcano / Caldera / Kimberlite Pipe Markers
+        if (options.ShowVolcanoes && data.Volcanoes != null && data.Volcanoes.Length > 0)
+        {
+            Color32 darkCase = new Color32(16, 10, 12, 235);
+            for (int i = 0; i < data.Volcanoes.Length; i++)
+            {
+                VolcanoSite v = data.Volcanoes[i];
+                if (v.Type == VolcanoType.AncientKimberlitePipe)
+                {
+                    AppendScreenDiamond(verts, normals, uvs, cols, tris, v.Position, pixelRadius: 6.8f, darkCase);
+                    AppendScreenDiamond(verts, normals, uvs, cols, tris, v.Position, pixelRadius: 4.5f, new Color32(185, 105, 255, 255));
+                }
+                else
+                {
+                    Color32 vCol = v.Type == VolcanoType.HotspotShield
+                        ? new Color32(255, 75, 195, 255)
+                        : (v.Type == VolcanoType.RiftVolcano ? new Color32(255, 140, 45, 255) : new Color32(255, 58, 32, 255));
+                    AppendScreenTriangleMarker(verts, normals, uvs, cols, tris, v.Position, pixelRadius: 7.8f, darkCase);
+                    AppendScreenTriangleMarker(verts, normals, uvs, cols, tris, v.Position, pixelRadius: 5.4f, vCol);
+                }
+            }
+        }
+
+        // 9. Geological Resource & Domesticable Fauna Deposit Icons
+        if (options.ShowResources && data.ResourceDeposits != null && data.ResourceDeposits.Length > 0)
+        {
+            Color32 darkCase = new Color32(10, 12, 18, 240);
+            for (int i = 0; i < data.ResourceDeposits.Length; i++)
+            {
+                ResourceDeposit dep = data.ResourceDeposits[i];
+                Color32 col = WorldMapOverlayRenderer.GetResourceColor(dep.Type);
+                float r = 4.6f + dep.Richness * 1.15f;
+
+                switch (dep.Category)
+                {
+                    case ResourceCategory.PreciousMetal:
+                    case ResourceCategory.FantasyOre:
+                        AppendScreenDiamond(verts, normals, uvs, cols, tris, dep.Position, pixelRadius: r + 2.2f, darkCase);
+                        AppendScreenDiamond(verts, normals, uvs, cols, tris, dep.Position, pixelRadius: r, col);
+                        break;
+
+                    case ResourceCategory.DomesticableFauna:
+                        AppendScreenTriangleMarker(verts, normals, uvs, cols, tris, dep.Position, pixelRadius: r + 2.2f, darkCase);
+                        AppendScreenTriangleMarker(verts, normals, uvs, cols, tris, dep.Position, pixelRadius: r, col);
+                        break;
+
+                    default: // IndustrialMetal, EnergyAndMineral -> crisp square badge
+                        AppendScreenSquare(verts, normals, uvs, cols, tris, dep.Position, pixelRadius: r + 1.8f, darkCase);
+                        AppendScreenSquare(verts, normals, uvs, cols, tris, dep.Position, pixelRadius: r - 0.2f, col);
+                        break;
+                }
+            }
+        }
+
         return FinalizeVectorMesh(verts, normals, uvs, cols, tris, mesh.WorldWidth, mesh.WorldHeight, "DualMesh_VectorOverlays");
+    }
+
+    private static void AppendOrganicMicroIsland(
+        DualMesh mesh,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        MicroIsland isl, float scaleMult, Color32 color)
+    {
+        const int sides = 7;
+        Span<Point2D> poly = stackalloc Point2D[sides];
+        float cosA = Mathf.Cos(isl.AngleRad);
+        float sinA = Mathf.Sin(isl.AngleRad);
+        float rx = isl.RadiusX * scaleMult;
+        float ry = isl.RadiusY * scaleMult;
+
+        for (int i = 0; i < sides; i++)
+        {
+            float theta = (i / (float)sides) * Mathf.PI * 2f;
+            // Deterministic organic coastal lobes so islets look natural rather than perfect ellipses
+            float lobe = 0.78f + 0.34f * Mathf.Sin(theta * 3f + isl.CellId * 0.7f);
+            float lx = Mathf.Cos(theta) * rx * lobe;
+            float ly = Mathf.Sin(theta) * ry * lobe;
+            double wx = isl.Center.X + (lx * cosA - ly * sinA);
+            double wy = isl.Center.Y + (lx * sinA + ly * cosA);
+            poly[i] = new Point2D(wx, wy);
+        }
+
+        AppendMapSpaceFilledPoly(verts, normals, uvs, cols, tris, poly, sides, 0.0, color);
+        if (mesh.IsCylindrical)
+        {
+            if (isl.Center.X < rx * 1.5f)
+                AppendMapSpaceFilledPoly(verts, normals, uvs, cols, tris, poly, sides, mesh.WorldWidth, color);
+            else if (isl.Center.X > mesh.WorldWidth - rx * 1.5f)
+                AppendMapSpaceFilledPoly(verts, normals, uvs, cols, tris, poly, sides, -mesh.WorldWidth, color);
+        }
+    }
+
+    private static void AppendWrappedCraterRing(
+        DualMesh mesh,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D center, float radius, int segments, double halfW, float pixelWidth, Color32 color, bool dashed)
+    {
+        for (int i = 0; i < segments; i++)
+        {
+            if (dashed && (i & 1) == 1) continue;
+            double a0 = (i / (double)segments) * Math.PI * 2.0;
+            double a1 = ((i + 1) / (double)segments) * Math.PI * 2.0;
+
+            double x0 = center.X + Math.Cos(a0) * radius;
+            double y0 = center.Y + Math.Sin(a0) * radius;
+            double x1 = center.X + Math.Cos(a1) * radius;
+            double y1 = center.Y + Math.Sin(a1) * radius;
+
+            if (mesh.IsCylindrical)
+            {
+                x0 %= mesh.WorldWidth; if (x0 < 0.0) x0 += mesh.WorldWidth;
+                x1 %= mesh.WorldWidth; if (x1 < 0.0) x1 += mesh.WorldWidth;
+            }
+            AppendWrappedScreenStroke(mesh, verts, normals, uvs, cols, tris, new Point2D(x0, y0), new Point2D(x1, y1), halfW, pixelWidth, color);
+        }
+    }
+
+    private static void AppendScreenSquare(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D center, float pixelRadius, Color32 color)
+    {
+        Vector3 c = new Vector3((float)center.X, (float)center.Y, 0f);
+        Vector2 mode = new Vector2(1f, 0f);
+        float r = pixelRadius * 0.85f;
+
+        int idx = verts.Count;
+        verts.Add(c); normals.Add(new Vector3(-r, r, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(r, r, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(r, -r, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(-r, -r, 0f)); uvs.Add(mode); cols.Add(color);
+
+        tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+        tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 3);
+    }
+
+    private static void AppendScreenTriangleMarker(
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
+        Point2D center, float pixelRadius, Color32 color)
+    {
+        Vector3 c = new Vector3((float)center.X, (float)center.Y, 0f);
+        Vector2 mode = new Vector2(1f, 0f);
+
+        int idx = verts.Count;
+        verts.Add(c); normals.Add(new Vector3(0f, pixelRadius * 1.15f, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(pixelRadius * 0.95f, -pixelRadius * 0.75f, 0f)); uvs.Add(mode); cols.Add(color);
+        verts.Add(c); normals.Add(new Vector3(-pixelRadius * 0.95f, -pixelRadius * 0.75f, 0f)); uvs.Add(mode); cols.Add(color);
+
+        tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
     }
 
     private static void AppendWrappedSubductionBarb(

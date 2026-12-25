@@ -237,6 +237,59 @@ namespace ProceduralWorldGen.DualMesh.Tests
         }
 
         [Test]
+        public void CratersVolcanismMicroIslandsSoilFertilityAndResources_EmergentAndToggleable()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            config.IncludeFantasyResources = true;
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            Assert.That(data.NumImpactCraters, Is.GreaterThanOrEqualTo(4), "Expected ancient giant + recent meteoric craters.");
+            Assert.That(data.NumVolcanoes, Is.GreaterThanOrEqualTo(8), "Expected active volcanoes & kimberlite pipes.");
+            Assert.That(data.NumMicroIslands, Is.GreaterThan(50), "Expected sub-cell archipelago micro-islands.");
+            Assert.That(data.NumResourceDeposits, Is.GreaterThan(80), "Expected rich geological & fauna deposits.");
+
+            float maxSoil = 0f, minLandSoil = 1f;
+            int fertileCells = 0, volcanicCells = 0, impactCells = 0;
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                if (data.CellVolcanism[c] > 0.35f) volcanicCells++;
+                if (data.CellImpactIntensity[c] > 0.30f) impactCells++;
+                if (!data.CellIsLand[c] || data.CellIsLake[c]) continue;
+                float s = data.CellSoilFertility[c];
+                if (s > maxSoil) maxSoil = s;
+                if (s < minLandSoil) minLandSoil = s;
+                if (s >= 0.72f) fertileCells++;
+            }
+
+            Assert.That(maxSoil, Is.GreaterThan(0.80f), "Expected prime Chernozem / Alluvial / Volcanic breadbasket soils.");
+            Assert.That(fertileCells, Is.GreaterThan(50), "Expected fertile agricultural corridors.");
+            Assert.That(volcanicCells, Is.GreaterThan(100), "Expected volcanic belts.");
+            Assert.That(impactCells, Is.GreaterThan(20), "Expected meteoric impact melt & rim zones.");
+
+            int fantasyCount = 0, faunaCount = 0, peatCount = 0;
+            for (int i = 0; i < data.NumResourceDeposits; i++)
+            {
+                var dep = data.ResourceDeposits[i];
+                if (dep.Category == ResourceCategory.FantasyOre) fantasyCount++;
+                if (dep.Category == ResourceCategory.DomesticableFauna) faunaCount++;
+                if (dep.Type == ResourceType.Peat) peatCount++;
+            }
+            Assert.That(fantasyCount, Is.GreaterThan(0), "Expected fantasy ores when IncludeFantasyResources=true.");
+            Assert.That(faunaCount, Is.GreaterThan(10), "Expected domesticable fauna regional deposits.");
+            Assert.That(peatCount, Is.GreaterThan(0), "Expected boreal/temperate peat bogs.");
+
+            // Verify realistic mode cleanly omits fantasy ores
+            config.IncludeFantasyResources = false;
+            WorldMapData realistic = TectonicLandmassGenerator.GenerateWorld(config);
+            for (int i = 0; i < realistic.NumResourceDeposits; i++)
+                Assert.That(realistic.ResourceDeposits[i].Category, Is.Not.EqualTo(ResourceCategory.FantasyOre));
+
+            TestContext.WriteLine(
+                $"[Geo/Res 10k] Craters={data.NumImpactCraters}, Volcanoes={data.NumVolcanoes}, MicroIslands={data.NumMicroIslands}, " +
+                $"Deposits={data.NumResourceDeposits} (Fantasy={fantasyCount}, Fauna={faunaCount}, Peat={peatCount}), PrimeSoilCells={fertileCells} (max={maxSoil:F2})");
+        }
+
+        [Test]
         public void Benchmark_FullEndToEndWorldGenerationScale()
         {
             int[] sizes = { 10000, 50000, 100000 };

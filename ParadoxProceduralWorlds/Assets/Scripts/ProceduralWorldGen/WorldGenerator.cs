@@ -172,6 +172,11 @@ public partial class WorldGenerator : MonoBehaviour
 	public float FluvialErosionStrength = 0.60f;
 	[Range(0f, 1f)]
 	public float GlaciationIntensity = 0.62f;
+	[Range(0f, 1f)]
+	public float ArchipelagoDensity = 0.72f;
+	[Range(0f, 1f)]
+	public float ImpactCraterFrequency = 0.55f;
+	public bool IncludeFantasyResources = false;
 	public bool ShowLiveGenerationStages = true;
 	public bool bIsRandomFloodFill = false;
 	public bool bOutputDebugMaps = false;
@@ -250,6 +255,9 @@ public partial class WorldGenerator : MonoBehaviour
 		RainfallIntensity = defaultCfg.RainfallIntensity;
 		FluvialErosionStrength = defaultCfg.FluvialErosionStrength;
 		GlaciationIntensity = defaultCfg.GlaciationIntensity;
+		ArchipelagoDensity = defaultCfg.ArchipelagoDensity;
+		ImpactCraterFrequency = defaultCfg.ImpactCraterFrequency;
+		IncludeFantasyResources = defaultCfg.IncludeFantasyResources;
 		Preset = WorldPreset.EarthLike;
 		MapViewMode = EMapViewMode.TerrainRelief;
 		OverlayOptions = MapOverlayOptions.Default;
@@ -372,7 +380,7 @@ public partial class WorldGenerator : MonoBehaviour
 		var bgTriangulator = new DelaunatorTriangulator();
 
 		// Stage 1: Dual Mesh Triangulation & Cylindrical Seam Welding
-		WorldEvents.BroadcastWorldGenerationProgress(0.08f, "Stage 1/6 — Dual Mesh", $"Triangulating {config.TargetNumCells:N0} Voronoi-Delaunay cells...");
+		WorldEvents.BroadcastWorldGenerationProgress(0.08f, "Stage 1/7 — Dual Mesh", $"Triangulating {config.TargetNumCells:N0} Voronoi-Delaunay cells...");
 		yield return null;
 
 		DualMesh mesh = null;
@@ -398,50 +406,60 @@ public partial class WorldGenerator : MonoBehaviour
 		yield return WaitBriefStagePreview(0.06f);
 
 		// Stage 2: 3-Tier Tectonic Plates & Spherical Euler-Pole Drift
-		WorldEvents.BroadcastWorldGenerationProgress(0.26f, "Stage 2/6 — Tectonic Plates", $"Forming {config.NumTectonicPlates} Major/Minor/Microplates & Euler drift...");
+		WorldEvents.BroadcastWorldGenerationProgress(0.22f, "Stage 2/7 — Tectonic Plates", $"Forming {config.NumTectonicPlates} Major/Minor/Microplates & Euler drift...");
 		var tPlates = Task.Run(() => TectonicLandmassGenerator.RunTectonicPlatesStage(worldData));
 		while (!tPlates.IsCompleted) yield return null;
 		if (tPlates.IsFaulted) { Debug.LogException(tPlates.Exception); IsGenerating = false; yield break; }
 
 		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.TectonicPlates));
 		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowPlateArrows = true });
-		yield return WaitBriefStagePreview(0.12f);
+		yield return WaitBriefStagePreview(0.11f);
 
-		// Stage 3: Accreted Continents, Subduction Zones, Ancient Cratons & Hotspots
-		WorldEvents.BroadcastWorldGenerationProgress(0.48f, "Stage 3/6 — Continents & Orogeny", "Accreting cratons, subduction arcs, trenches & hotspots...");
+		// Stage 3: Accreted Continents, Subduction Zones, Ancient Cratons, Hotspots & Giant Impacts
+		WorldEvents.BroadcastWorldGenerationProgress(0.40f, "Stage 3/7 — Continents & Impacts", "Accreting cratons, subduction arcs, hotspots & ancient astroblemes...");
 		var tCont = Task.Run(() => TectonicLandmassGenerator.RunContinentsAndOrogenyStage(worldData, bgTriangulator));
 		while (!tCont.IsCompleted) yield return null;
 		if (tCont.IsFaulted) { Debug.LogException(tCont.Exception); IsGenerating = false; yield break; }
 
 		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.TerrainRelief));
-		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowPlateBoundaries = true, ShowHotspots = true, ShowAncientSutures = true });
-		yield return WaitBriefStagePreview(0.14f);
+		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowPlateBoundaries = true, ShowHotspots = true, ShowAncientSutures = true, ShowImpactCraters = true });
+		yield return WaitBriefStagePreview(0.12f);
 
 		// Stage 4: Prevailing Planetary Wind Belts & Orographic Rainfall
-		WorldEvents.BroadcastWorldGenerationProgress(0.66f, "Stage 4/6 — Winds & Rainfall", "Advecting ocean moisture & carving mountain rain shadows...");
+		WorldEvents.BroadcastWorldGenerationProgress(0.56f, "Stage 4/7 — Winds & Rainfall", "Advecting ocean moisture & carving mountain rain shadows...");
 		var tRain = Task.Run(() => TectonicLandmassGenerator.RunClimateAndRainfallStage(worldData));
 		while (!tRain.IsCompleted) yield return null;
 		if (tRain.IsFaulted) { Debug.LogException(tRain.Exception); IsGenerating = false; yield break; }
 
 		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.Rainfall));
 		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowWindArrows = true });
-		yield return WaitBriefStagePreview(0.14f);
+		yield return WaitBriefStagePreview(0.12f);
 
 		// Stage 5: Paleoclimate Glaciation (Fjords & Scour) + Fluvial Erosion
-		WorldEvents.BroadcastWorldGenerationProgress(0.82f, "Stage 5/6 — Glaciers & Erosion", "Carving Pleistocene fjords, glacial basins & river valleys...");
+		WorldEvents.BroadcastWorldGenerationProgress(0.70f, "Stage 5/7 — Glaciers & Erosion", "Carving Pleistocene fjords, glacial basins & river valleys...");
 		var tErode = Task.Run(() => TectonicLandmassGenerator.RunGlaciationAndErosionStage(worldData));
 		while (!tErode.IsCompleted) yield return null;
 		if (tErode.IsFaulted) { Debug.LogException(tErode.Exception); IsGenerating = false; yield break; }
 
 		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.Glaciation));
 		_vectorMapRenderer.SetOverlays(worldData, default);
-		yield return WaitBriefStagePreview(0.14f);
+		yield return WaitBriefStagePreview(0.12f);
 
-		// Stage 6: Final Priority-Flood Rivers, Lakes, Watersheds & Biomes
-		WorldEvents.BroadcastWorldGenerationProgress(0.95f, "Stage 6/6 — Rivers & Biomes", "Routing Voronoi-edge rivers, inland lakes & biomes...");
+		// Stage 6: Recent Impacts, Final Priority-Flood Rivers, Lakes, Watersheds & Biomes
+		WorldEvents.BroadcastWorldGenerationProgress(0.84f, "Stage 6/7 — Rivers & Biomes", "Routing Voronoi-edge rivers, crater lakes & emergent biomes...");
 		var tHydro = Task.Run(() => TectonicLandmassGenerator.RunHydrologyAndBiomesStage(worldData));
 		while (!tHydro.IsCompleted) yield return null;
 		if (tHydro.IsFaulted) { Debug.LogException(tHydro.Exception); IsGenerating = false; yield break; }
+
+		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, WorldMapOverlayRenderer.BuildCellPalette(worldData, EMapViewMode.Biomes));
+		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowRivers = true, ShowImpactCraters = true });
+		yield return WaitBriefStagePreview(0.10f);
+
+		// Stage 7: Volcanism, Sub-Cell Archipelagos, Natural Soils & Economic Geology Resources
+		WorldEvents.BroadcastWorldGenerationProgress(0.95f, "Stage 7/7 — Soils, Ores & Islands", "Seeding volcanism, archipelagos, fertile soils & mineral deposits...");
+		var tGeo = Task.Run(() => TectonicLandmassGenerator.RunGeologyAndResourcesStage(worldData));
+		while (!tGeo.IsCompleted) yield return null;
+		if (tGeo.IsFaulted) { Debug.LogException(tGeo.Exception); IsGenerating = false; yield break; }
 
 		totalSw.Stop();
 		LastGenerationMs = totalSw.ElapsedMilliseconds;
@@ -628,7 +646,7 @@ public partial class WorldGenerator : MonoBehaviour
 			sb.AppendLine($"Screenshot  : {screenshotFile}");
 		sb.AppendLine($"Settings    : Cells={cfg.TargetNumCells:N0} (actual={data.NumCells:N0}) | Size={cfg.WorldWidth:F0}x{cfg.WorldHeight:F0} | WrapX={cfg.CylindricalWrapX} | Layout={cfg.SiteLayout} | Lloyd={cfg.LloydRelaxationIterations}");
 		sb.AppendLine($"Tectonics   : Plates={cfg.NumTectonicPlates} | Continents={cfg.NumContinents} | LandTarget={cfg.LandToWaterRatio * 100f:F0}% | Roughness={cfg.CoastlineRoughness * 100f:F0}% | IslandArcs={cfg.IslandArcStrength * 100f:F0}%");
-		sb.AppendLine($"Climate     : Rainfall={cfg.RainfallIntensity * 100f:F0}% | Erosion={cfg.FluvialErosionStrength * 100f:F0}% | Glaciation={cfg.GlaciationIntensity * 100f:F0}%");
+		sb.AppendLine($"Climate     : Rainfall={cfg.RainfallIntensity * 100f:F0}% | Erosion={cfg.FluvialErosionStrength * 100f:F0}% | Glaciation={cfg.GlaciationIntensity * 100f:F0}% | Archipelagos={cfg.ArchipelagoDensity * 100f:F0}% | Craters={cfg.ImpactCraterFrequency * 100f:F0}% | FantasyOres={cfg.IncludeFantasyResources}");
 		sb.AppendLine($"Performance : {LastGenerationMs} ms ({triangulatorName})");
 
 		int maxPlate = 0, minPlate = int.MaxValue;
@@ -657,7 +675,8 @@ public partial class WorldGenerator : MonoBehaviour
 			}
 		}
 
-		sb.AppendLine($"Geography   : Land={data.ComputeActualLandFraction() * 100f:F1}% | Continents={data.NumContinents} | MajIslands={data.NumMajorIslands} | SmallIslands={data.NumSmallIslands} | Lakes={data.NumLakes} | Rivers={data.NumRiverEdges:N0} edges | Watersheds={data.NumWatersheds:N0}");
+		sb.AppendLine($"Geography   : Land={data.ComputeActualLandFraction() * 100f:F1}% | Continents={data.NumContinents} | MajIslands={data.NumMajorIslands} | SmallIslands={data.NumSmallIslands} | MicroIslands={data.NumMicroIslands:N0} | Lakes={data.NumLakes} | Rivers={data.NumRiverEdges:N0} edges | Watersheds={data.NumWatersheds:N0}");
+		sb.AppendLine($"Geology     : Craters={data.NumImpactCraters} | Volcanoes={data.NumVolcanoes} | Deposits={data.NumResourceDeposits}");
 		sb.AppendLine($"Plate Stats : Tiers(Maj/Min/Mic)={majorP}/{minorP}/{microP} | SizeRange={minPlate}..{maxPlate} ({(minPlate > 0 ? (float)maxPlate / minPlate : 0f):F1}x)");
 		sb.AppendLine($"Boundaries  : Collision={collEdges} | Subduction={subEdges} | Ridge={ridgeEdges} | Rift={riftEdges} | Transform={transEdges}");
 

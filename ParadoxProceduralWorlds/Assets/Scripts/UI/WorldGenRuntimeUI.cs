@@ -46,13 +46,22 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Text _erosionValueText;
     private Slider _glaciationSlider;
     private Text _glaciationValueText;
+    private Slider _archipelagoSlider;
+    private Text _archipelagoValueText;
+    private Slider _craterSlider;
+    private Text _craterValueText;
+    private Toggle _toggleFantasyOres;
     private InputField _seedInput;
     private Dropdown _viewModeDropdown;
+    private Toggle _toggleMicroIslands;
     private Toggle _toggleRivers;
     private Toggle _toggleBoundaries;
     private Toggle _toggleArrows;
     private Toggle _toggleAncient;
     private Toggle _toggleHotspots;
+    private Toggle _toggleCraters;
+    private Toggle _toggleVolcanoes;
+    private Toggle _toggleResources;
     private Toggle _toggleWinds;
     private Toggle _toggleWireframe;
     private Text _statsText;
@@ -246,6 +255,18 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _settingsBody.transform, "Glaciation & Fjords", 0f, 100f, 62f, wholeNumbers: true,
             val => _glaciationValueText.text = $"{Mathf.RoundToInt(val)}%");
 
+        // Sub-cell micro-island archipelagos slider
+        (_archipelagoSlider, _archipelagoValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Archipelagos", 0f, 100f, 72f, wholeNumbers: true,
+            val => _archipelagoValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        // Meteoric impact crater frequency slider
+        (_craterSlider, _craterValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Impact Craters", 0f, 100f, 55f, wholeNumbers: true,
+            val => _craterValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        _toggleFantasyOres = CreateToggle(_settingsBody.transform, "Include Fantasy Ores (Mithril / StarMetal)", false, null);
+
         // Seed row
         GameObject seedRow = CreateHorizontalRow(_settingsBody.transform, "SeedRow", 24f, Color.clear, new RectOffset(0, 0, 0, 0));
         CreateLabel(seedRow.transform, "Seed", 12, FontStyle.Normal, TextMuted, preferredWidth: 50f);
@@ -274,6 +295,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
             {
                 "Terrain Relief",
                 "Biomes",
+                "Soil Fertility",
+                "Volcanism",
+                "Resources",
                 "Rainfall",
                 "Glaciation & Fjords",
                 "Watersheds",
@@ -286,11 +310,15 @@ public class WorldGenRuntimeUI : MonoBehaviour
             OnViewModeChanged);
 
         // Stackable Overlay Toggles
+        _toggleMicroIslands = CreateToggle(_settingsBody.transform, "Sub-Cell Archipelagos & Skerries", true, OnOverlayToggleChanged);
         _toggleRivers = CreateToggle(_settingsBody.transform, "Rivers & Drainage Network", true, OnOverlayToggleChanged);
         _toggleBoundaries = CreateToggle(_settingsBody.transform, "Tectonic Boundaries & Subduction Barbs", true, OnOverlayToggleChanged);
         _toggleArrows = CreateToggle(_settingsBody.transform, "Plate Direction Arrows (Euler Rotation)", true, OnOverlayToggleChanged);
         _toggleAncient = CreateToggle(_settingsBody.transform, "Ancient Orogeny Sutures (Cratons)", true, OnOverlayToggleChanged);
         _toggleHotspots = CreateToggle(_settingsBody.transform, "Hotspots & Volcanic Island Chains", true, OnOverlayToggleChanged);
+        _toggleCraters = CreateToggle(_settingsBody.transform, "Meteoric Impact Crater Rings", true, OnOverlayToggleChanged);
+        _toggleVolcanoes = CreateToggle(_settingsBody.transform, "Volcanoes, Calderas & Kimberlites", false, OnOverlayToggleChanged);
+        _toggleResources = CreateToggle(_settingsBody.transform, "Resource & Fauna Deposit Icons", false, OnOverlayToggleChanged);
         _toggleWinds = CreateToggle(_settingsBody.transform, "Prevailing Planetary Wind Belts", false, OnOverlayToggleChanged);
         _toggleWireframe = CreateToggle(_settingsBody.transform, "Voronoi Cell Wireframe", false, OnOverlayToggleChanged);
 
@@ -487,14 +515,31 @@ public class WorldGenRuntimeUI : MonoBehaviour
                 ? "Land"
                 : (data.CellModernIce[cellId] >= 0.35f ? "<b><color=#D6ECFF>Ocean (Sea Ice)</color></b>" : "Ocean"));
 
+        string soilLine = data.CellIsLand[cellId] && !data.CellIsLake[cellId]
+            ? $"{data.CellSoilFertility[cellId]:F2} ({WorldMapOverlayRenderer.GetSoilFertilityLabel(data.CellSoilFertility[cellId])})"
+            : "N/A";
+
+        string depositLine = "None";
+        int depIdx = data.CellDepositIndex[cellId];
+        if (depIdx >= 0 && depIdx < data.NumResourceDeposits)
+        {
+            ResourceDeposit dep = data.ResourceDeposits[depIdx];
+            string rHex = WorldMapOverlayRenderer.ColorToHex(WorldMapOverlayRenderer.GetResourceColor(dep.Type));
+            string stars = dep.Richness == 3 ? "★★★" : (dep.Richness == 2 ? "★★" : "★");
+            depositLine = $"<b><color={rHex}>{dep.Type} {stars}</color></b> ({dep.Origin})";
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
         sb.AppendLine($"Surface: {surfaceText}  |  Crust: {data.CellCrustType[cellId]}");
         sb.AppendLine($"Biome: <b><color={biomeHex}>{biome}</color></b>  |  Landmass: {landmassLabel}");
         sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00} (Δ{data.CellErosionDelta[cellId]:+0.00;-0.00})  |  Coast: {data.CellCoastDistance[cellId]}");
         sb.AppendLine($"Climate: Temp {data.CellTemperature[cellId]:F2} | Rain {data.CellRainfall[cellId]:F2} | Moist {data.CellMoisture[cellId]:F2}");
+        sb.AppendLine($"Soil Fertility: <b>{soilLine}</b>");
+        sb.AppendLine($"Resource: {depositLine}");
         sb.AppendLine($"Hydrology: River {(maxAdjacentRiverFlux > 0f ? $"<b><color=#2AA2FF>{maxAdjacentRiverFlux:F1}</color></b>" : "None")}  |  Basin #{data.CellWatershedId[cellId]}");
         sb.AppendLine($"Glaciation: Modern {data.CellModernIce[cellId]:F2}  |  Paleo-LGM {data.CellPaleoIce[cellId]:F2}");
+        sb.AppendLine($"Volcanism: {data.CellVolcanism[cellId]:F2}  |  Impact Scar: {data.CellImpactIntensity[cellId]:F2}  |  Archipelago: {data.CellArchipelagoDensity[cellId]:F2}");
         sb.AppendLine($"Plate: #{plateId} [{plate.SizeTier}] ({plate.DominantCrust}, {plate.ContinentalCellFraction * 100f:F0}% Cont)");
         sb.AppendLine($"Motion: {speed:F2} u/t @ {headingDeg:F0}°");
         sb.AppendLine($"Boundary: {boundaryRichText}");
@@ -581,6 +626,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         _glaciationSlider.value = Mathf.RoundToInt(cfg.GlaciationIntensity * 100f);
         _glaciationValueText.text = $"{Mathf.RoundToInt(_glaciationSlider.value)}%";
+
+        _archipelagoSlider.value = Mathf.RoundToInt(cfg.ArchipelagoDensity * 100f);
+        _archipelagoValueText.text = $"{Mathf.RoundToInt(_archipelagoSlider.value)}%";
+
+        _craterSlider.value = Mathf.RoundToInt(cfg.ImpactCraterFrequency * 100f);
+        _craterValueText.text = $"{Mathf.RoundToInt(_craterSlider.value)}%";
         _suppressCallbacks = false;
     }
 
@@ -590,8 +641,19 @@ public class WorldGenRuntimeUI : MonoBehaviour
         var wg = WorldGenerator.WorldGeneratorInstance;
         if (wg == null) return;
 
-        wg.MapViewMode = (EMapViewMode)index;
+        EMapViewMode mode = (EMapViewMode)index;
+        wg.MapViewMode = mode;
         wg.RefreshBaseMapView();
+
+        // Automatically surface relevant markers when switching into Volcanism or Resources modes!
+        if (mode == EMapViewMode.Volcanism && !_toggleVolcanoes.isOn)
+        {
+            _toggleVolcanoes.isOn = true;
+        }
+        else if (mode == EMapViewMode.Resources && !_toggleResources.isOn)
+        {
+            _toggleResources.isOn = true;
+        }
     }
 
     private void OnOverlayToggleChanged(bool _)
@@ -600,17 +662,26 @@ public class WorldGenRuntimeUI : MonoBehaviour
         var wg = WorldGenerator.WorldGeneratorInstance;
         if (wg == null) return;
 
-        wg.OverlayOptions = new MapOverlayOptions
+        wg.OverlayOptions = ReadOverlayOptionsFromUI();
+        wg.RefreshOverlays();
+    }
+
+    private MapOverlayOptions ReadOverlayOptionsFromUI()
+    {
+        return new MapOverlayOptions
         {
+            ShowMicroIslands = _toggleMicroIslands.isOn,
             ShowRivers = _toggleRivers.isOn,
             ShowPlateBoundaries = _toggleBoundaries.isOn,
             ShowPlateArrows = _toggleArrows.isOn,
             ShowAncientSutures = _toggleAncient.isOn,
             ShowHotspots = _toggleHotspots.isOn,
+            ShowImpactCraters = _toggleCraters.isOn,
+            ShowVolcanoes = _toggleVolcanoes.isOn,
+            ShowResources = _toggleResources.isOn,
             ShowWindArrows = _toggleWinds.isOn,
             ShowCellWireframe = _toggleWireframe.isOn
         };
-        wg.RefreshOverlays();
     }
 
     private void OnScreenshotClicked()
@@ -650,6 +721,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
         config.RainfallIntensity = _rainfallSlider.value / 100f;
         config.FluvialErosionStrength = _erosionSlider.value / 100f;
         config.GlaciationIntensity = _glaciationSlider.value / 100f;
+        config.ArchipelagoDensity = _archipelagoSlider.value / 100f;
+        config.ImpactCraterFrequency = _craterSlider.value / 100f;
+        config.IncludeFantasyResources = _toggleFantasyOres.isOn;
         config.CylindricalWrapX = wg.CylindricalWrapX;
         config.LloydRelaxationIterations = wg.LloydRelaxationIterations;
         config.SiteLayout = wg.SiteLayout;
@@ -665,17 +739,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
         wg.RainfallIntensity = config.RainfallIntensity;
         wg.FluvialErosionStrength = config.FluvialErosionStrength;
         wg.GlaciationIntensity = config.GlaciationIntensity;
+        wg.ArchipelagoDensity = config.ArchipelagoDensity;
+        wg.ImpactCraterFrequency = config.ImpactCraterFrequency;
+        wg.IncludeFantasyResources = config.IncludeFantasyResources;
         wg.MapViewMode = (EMapViewMode)_viewModeDropdown.value;
-        wg.OverlayOptions = new MapOverlayOptions
-        {
-            ShowRivers = _toggleRivers.isOn,
-            ShowPlateBoundaries = _toggleBoundaries.isOn,
-            ShowPlateArrows = _toggleArrows.isOn,
-            ShowAncientSutures = _toggleAncient.isOn,
-            ShowHotspots = _toggleHotspots.isOn,
-            ShowWindArrows = _toggleWinds.isOn,
-            ShowCellWireframe = _toggleWireframe.isOn
-        };
+        wg.OverlayOptions = ReadOverlayOptionsFromUI();
 
         wg.GenerateWorldWithConfig(config);
     }
@@ -744,16 +812,28 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _glaciationSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.GlaciationIntensity * 100f), 0, 100);
         _glaciationValueText.text = $"{Mathf.RoundToInt(_glaciationSlider.value)}%";
 
+        _archipelagoSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.ArchipelagoDensity * 100f), 0, 100);
+        _archipelagoValueText.text = $"{Mathf.RoundToInt(_archipelagoSlider.value)}%";
+
+        _craterSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.ImpactCraterFrequency * 100f), 0, 100);
+        _craterValueText.text = $"{Mathf.RoundToInt(_craterSlider.value)}%";
+
+        _toggleFantasyOres.isOn = wg.IncludeFantasyResources;
+
         if (!string.IsNullOrEmpty(wg.SeedString))
             _seedInput.text = wg.SeedString;
 
         _viewModeDropdown.value = (int)wg.MapViewMode;
         _viewModeDropdown.RefreshShownValue();
+        _toggleMicroIslands.isOn = wg.OverlayOptions.ShowMicroIslands;
         _toggleRivers.isOn = wg.OverlayOptions.ShowRivers;
         _toggleBoundaries.isOn = wg.OverlayOptions.ShowPlateBoundaries;
         _toggleArrows.isOn = wg.OverlayOptions.ShowPlateArrows;
         _toggleAncient.isOn = wg.OverlayOptions.ShowAncientSutures;
         _toggleHotspots.isOn = wg.OverlayOptions.ShowHotspots;
+        _toggleCraters.isOn = wg.OverlayOptions.ShowImpactCraters;
+        _toggleVolcanoes.isOn = wg.OverlayOptions.ShowVolcanoes;
+        _toggleResources.isOn = wg.OverlayOptions.ShowResources;
         _toggleWinds.isOn = wg.OverlayOptions.ShowWindArrows;
         _toggleWireframe.isOn = wg.OverlayOptions.ShowCellWireframe;
         _suppressCallbacks = false;
@@ -763,7 +843,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         {
             _statsText.text =
                 $"{data.NumCells:N0} cells | {wg.LastGenerationMs} ms | Land {data.ComputeActualLandFraction() * 100f:F1}%\n" +
-                $"Cont: {data.NumContinents} | Maj.Isl: {data.NumMajorIslands} | Lakes: {data.NumLakes} | Rivers: {data.NumRiverEdges:N0}";
+                $"Cont:{data.NumContinents} | Isl:{data.NumMajorIslands}+{data.NumMicroIslands} | Craters:{data.NumImpactCraters} | Ores:{data.NumResourceDeposits}";
         }
     }
 

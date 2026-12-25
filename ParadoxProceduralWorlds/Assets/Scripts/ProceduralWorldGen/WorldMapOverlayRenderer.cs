@@ -10,6 +10,9 @@ public enum EMapViewMode
 {
     TerrainRelief,
     Biomes,
+    SoilFertility,
+    Volcanism,
+    Resources,
     Rainfall,
     Glaciation,
     Watersheds,
@@ -23,21 +26,29 @@ public enum EMapViewMode
 [Serializable]
 public struct MapOverlayOptions
 {
+    public bool ShowMicroIslands;
     public bool ShowRivers;
     public bool ShowPlateBoundaries;
     public bool ShowPlateArrows;
     public bool ShowAncientSutures;
     public bool ShowHotspots;
+    public bool ShowImpactCraters;
+    public bool ShowVolcanoes;
+    public bool ShowResources;
     public bool ShowWindArrows;
     public bool ShowCellWireframe;
 
     public static MapOverlayOptions Default => new MapOverlayOptions
     {
+        ShowMicroIslands = true,
         ShowRivers = true,
         ShowPlateBoundaries = true,
         ShowPlateArrows = true,
         ShowAncientSutures = true,
         ShowHotspots = true,
+        ShowImpactCraters = true,
+        ShowVolcanoes = false,
+        ShowResources = false,
         ShowWindArrows = false,
         ShowCellWireframe = false
     };
@@ -82,6 +93,52 @@ public static class WorldMapOverlayRenderer
     }
 
     public static string ColorToHex(Color32 c) => $"#{c.r:X2}{c.g:X2}{c.b:X2}";
+
+    public static Color32 GetResourceColor(ResourceType type)
+    {
+        switch (type)
+        {
+            // Industrial Metals
+            case ResourceType.Iron: return new Color32(175, 185, 198, 255);
+            case ResourceType.Copper: return new Color32(226, 126, 66, 255);
+            case ResourceType.Tin: return new Color32(150, 178, 178, 255);
+            case ResourceType.Aluminium: return new Color32(215, 130, 118, 255);
+            case ResourceType.Chromium: return new Color32(128, 212, 232, 255);
+            case ResourceType.Uranium: return new Color32(115, 255, 78, 255);
+            // Precious Metals & Gems
+            case ResourceType.Silver: return new Color32(236, 242, 250, 255);
+            case ResourceType.Gold: return new Color32(255, 212, 42, 255);
+            case ResourceType.Platinum: return new Color32(198, 234, 255, 255);
+            case ResourceType.Gems: return new Color32(255, 68, 212, 255);
+            // Fuels & Minerals
+            case ResourceType.Coal: return new Color32(62, 68, 78, 255);
+            case ResourceType.Oil: return new Color32(34, 38, 48, 255);
+            case ResourceType.Salt: return new Color32(248, 246, 238, 255);
+            case ResourceType.Saltpeter: return new Color32(242, 224, 152, 255);
+            case ResourceType.Peat: return new Color32(118, 86, 54, 255);
+            // Fantasy Ores
+            case ResourceType.Mithril: return new Color32(130, 238, 255, 255);
+            case ResourceType.Adamantite: return new Color32(255, 82, 82, 255);
+            case ResourceType.StarMetal: return new Color32(188, 118, 255, 255);
+            // Domesticable Fauna
+            case ResourceType.Horses: return new Color32(198, 136, 74, 255);
+            case ResourceType.Cattle: return new Color32(168, 116, 82, 255);
+            case ResourceType.Sheep: return new Color32(238, 232, 212, 255);
+            case ResourceType.Camels: return new Color32(228, 186, 108, 255);
+            case ResourceType.Elephants: return new Color32(158, 166, 174, 255);
+            case ResourceType.Llamas: return new Color32(218, 172, 134, 255);
+            default: return new Color32(180, 180, 180, 255);
+        }
+    }
+
+    public static string GetSoilFertilityLabel(float f)
+    {
+        if (f >= 0.80f) return "Prime Breadbasket";
+        if (f >= 0.62f) return "Rich Farmland";
+        if (f >= 0.42f) return "Arable";
+        if (f >= 0.22f) return "Marginal";
+        return "Barren";
+    }
 
     public static Color32 GetBiomeColor(BiomeType biome)
     {
@@ -275,6 +332,98 @@ public static class WorldMapOverlayRenderer
                     }
                     col.a = 1f;
                     colors[c] = col;
+                }
+                break;
+            }
+
+            case EMapViewMode.SoilFertility:
+            {
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        colors[c] = new Color32(16, 36, 66, 255);
+                    }
+                    else if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(55, 168, 238, 255);
+                    }
+                    else if (data.CellModernIce[c] >= 0.35f)
+                    {
+                        colors[c] = new Color32(218, 230, 242, 255);
+                    }
+                    else
+                    {
+                        float f = Mathf.Clamp01(data.CellSoilFertility[c]);
+                        Color col;
+                        if (f < 0.25f)
+                            col = Color.Lerp(new Color(0.56f, 0.48f, 0.38f), new Color(0.76f, 0.64f, 0.34f), f / 0.25f);
+                        else if (f < 0.58f)
+                            col = Color.Lerp(new Color(0.76f, 0.64f, 0.34f), new Color(0.28f, 0.68f, 0.30f), (f - 0.25f) / 0.33f);
+                        else
+                            col = Color.Lerp(new Color(0.28f, 0.68f, 0.30f), new Color(0.06f, 0.48f, 0.22f), (f - 0.58f) / 0.42f);
+                        if (f > 0.82f)
+                            col = Color.Lerp(col, new Color(0.45f, 0.92f, 0.32f), (f - 0.82f) / 0.18f);
+                        colors[c] = col;
+                    }
+                }
+                break;
+            }
+
+            case EMapViewMode.Volcanism:
+            {
+                for (int c = 0; c < n; c++)
+                {
+                    float v = Mathf.Clamp01(data.CellVolcanism[c]);
+                    float imp = Mathf.Clamp01(data.CellImpactIntensity[c]);
+                    Color baseCol = data.CellIsLand[c]
+                        ? Color.Lerp(new Color(0.18f, 0.20f, 0.22f), new Color(0.32f, 0.30f, 0.28f), Mathf.Clamp01(data.CellElevation[c]))
+                        : (data.CellCrustType[c] == CrustType.Continental ? new Color(0.09f, 0.15f, 0.24f) : new Color(0.04f, 0.07f, 0.14f));
+
+                    if (v > 0.05f)
+                    {
+                        Color glow = v < 0.5f
+                            ? Color.Lerp(new Color(0.45f, 0.10f, 0.08f), new Color(0.95f, 0.36f, 0.06f), v * 2f)
+                            : Color.Lerp(new Color(0.95f, 0.36f, 0.06f), new Color(1.00f, 0.92f, 0.35f), (v - 0.5f) * 2f);
+                        baseCol = Color.Lerp(baseCol, glow, Mathf.Clamp01(v * 1.25f));
+                    }
+                    if (imp > 0.25f)
+                    {
+                        baseCol = Color.Lerp(baseCol, new Color(0.68f, 0.32f, 0.95f), imp * 0.45f);
+                    }
+                    colors[c] = baseCol;
+                }
+                break;
+            }
+
+            case EMapViewMode.Resources:
+            {
+                Span<int> neighbors = stackalloc int[64];
+                double halfW = mesh.WorldWidth * 0.5;
+                for (int c = 0; c < n; c++)
+                {
+                    if (!data.CellIsLand[c])
+                    {
+                        colors[c] = data.CellCrustType[c] == CrustType.Continental
+                            ? new Color32(28, 56, 86, 255)
+                            : new Color32(12, 24, 44, 255);
+                    }
+                    else if (data.CellIsLake[c])
+                    {
+                        colors[c] = new Color32(42, 108, 162, 255);
+                    }
+                    else
+                    {
+                        float e = Mathf.Clamp01(data.CellElevation[c]);
+                        Color col = Color.Lerp(new Color(0.24f, 0.28f, 0.26f), new Color(0.44f, 0.42f, 0.39f), e);
+                        if (data.CellImpactIntensity[c] > 0.20f)
+                            col = Color.Lerp(col, new Color(0.55f, 0.34f, 0.72f), data.CellImpactIntensity[c] * 0.55f);
+                        else if (data.CellAncientOrogeny[c] > 0.20f)
+                            col = Color.Lerp(col, new Color(0.46f, 0.36f, 0.30f), data.CellAncientOrogeny[c] * 0.35f);
+                        col *= ComputeHillshade(mesh, data, c, halfW, neighbors);
+                        col.a = 1f;
+                        colors[c] = col;
+                    }
                 }
                 break;
             }

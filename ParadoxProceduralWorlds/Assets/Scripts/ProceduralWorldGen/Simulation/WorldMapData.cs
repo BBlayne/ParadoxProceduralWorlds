@@ -51,7 +51,109 @@ namespace ProceduralWorldGen.Simulation
         ContinentsAndOrogeny,
         ClimateAndRainfall,
         GlaciationAndErosion,
-        HydrologyAndBiomes
+        HydrologyAndBiomes,
+        GeologyAndResources
+    }
+
+    public enum CraterAgeTier : byte
+    {
+        AncientGiant = 0,
+        RecentMajor = 1,
+        Minor = 2
+    }
+
+    public enum VolcanoType : byte
+    {
+        SubductionStratovolcano = 0,
+        HotspotShield = 1,
+        RiftVolcano = 2,
+        AncientKimberlitePipe = 3
+    }
+
+    public enum ResourceCategory : byte
+    {
+        None = 0,
+        IndustrialMetal = 1,
+        PreciousMetal = 2,
+        EnergyAndMineral = 3,
+        FantasyOre = 4,
+        DomesticableFauna = 5
+    }
+
+    public enum ResourceType : byte
+    {
+        None = 0,
+        // Industrial & Strategic Metals
+        Iron = 1,
+        Copper = 2,
+        Tin = 3,
+        Aluminium = 4,
+        Chromium = 5,
+        Uranium = 6,
+        // Precious Metals & Gems
+        Silver = 7,
+        Gold = 8,
+        Platinum = 9,
+        Gems = 10,
+        // Fuels & Industrial Minerals
+        Coal = 11,
+        Oil = 12,
+        Salt = 13,
+        Saltpeter = 14,
+        Peat = 15,
+        // Optional Fantasy Ores
+        Mithril = 16,
+        Adamantite = 17,
+        StarMetal = 18,
+        // Domesticable Fauna ("Guns, Germs, and Steel" regional origins)
+        Horses = 19,
+        Cattle = 20,
+        Sheep = 21,
+        Camels = 22,
+        Elephants = 23,
+        Llamas = 24
+    }
+
+    public struct ImpactCrater
+    {
+        public int Id;
+        public int CenterCell;
+        public Point2D Position;
+        public float RadiusWorld;
+        public CraterAgeTier AgeTier;
+        public bool IsOceanic;
+        public float MineralEnrichment;
+    }
+
+    public struct VolcanoSite
+    {
+        public int Id;
+        public int CellId;
+        public Point2D Position;
+        public VolcanoType Type;
+        public float Activity;
+    }
+
+    public struct ResourceDeposit
+    {
+        public int Id;
+        public int CellId;
+        public Point2D Position;
+        public ResourceType Type;
+        public ResourceCategory Category;
+        public byte Richness; // 1 = Standard, 2 = Rich, 3 = World-Class
+        public string Origin;
+    }
+
+    public struct MicroIsland
+    {
+        public int CellId;
+        public Point2D Center;
+        public float RadiusX;
+        public float RadiusY;
+        public float AngleRad;
+        public float Elevation;
+        public byte Archetype; // 0 = Continental Shelf Islet, 1 = Volcanic Arc / Atoll, 2 = Fjord Skerry, 3 = Hotspot Islet
     }
 
     public enum PlateBoundaryType : byte
@@ -139,6 +241,10 @@ namespace ProceduralWorldGen.Simulation
         public TectonicPlate[] Plates { get; internal set; }
         public HotspotTrack[] Hotspots { get; internal set; }
         public LandmassInfo[] Landmasses { get; internal set; }
+        public ImpactCrater[] ImpactCraters { get; internal set; }
+        public VolcanoSite[] Volcanoes { get; internal set; }
+        public ResourceDeposit[] ResourceDeposits { get; internal set; }
+        public MicroIsland[] MicroIslands { get; internal set; }
         public int NumContinents { get; internal set; }
         public int NumMajorIslands { get; internal set; }
         public int NumSmallIslands { get; internal set; }
@@ -164,6 +270,12 @@ namespace ProceduralWorldGen.Simulation
         public float[] CellErosionDelta { get; }
         public float[] CellAncientOrogeny { get; }
         public float[] CellHotspotIntensity { get; }
+        public float[] CellVolcanism { get; }
+        public float[] CellImpactIntensity { get; }
+        public float[] CellSoilFertility { get; }
+        public float[] CellArchipelagoDensity { get; }
+        public ResourceType[] CellPrimaryResource { get; }
+        public int[] CellDepositIndex { get; }
         public float[] CellLatitude { get; }
         public float[] CellTemperature { get; }
         public float[] CellWindX { get; }
@@ -195,6 +307,10 @@ namespace ProceduralWorldGen.Simulation
         public int NumPlates => Plates != null ? Plates.Length : 0;
         public int NumHotspots => Hotspots != null ? Hotspots.Length : 0;
         public int NumLandmasses => Landmasses != null ? Landmasses.Length : 0;
+        public int NumImpactCraters => ImpactCraters != null ? ImpactCraters.Length : 0;
+        public int NumVolcanoes => Volcanoes != null ? Volcanoes.Length : 0;
+        public int NumResourceDeposits => ResourceDeposits != null ? ResourceDeposits.Length : 0;
+        public int NumMicroIslands => MicroIslands != null ? MicroIslands.Length : 0;
 
         public WorldMapData(DualMesh.DualMesh mesh, WorldGenerationConfig config)
         {
@@ -208,6 +324,10 @@ namespace ProceduralWorldGen.Simulation
             Plates = Array.Empty<TectonicPlate>();
             Hotspots = Array.Empty<HotspotTrack>();
             Landmasses = Array.Empty<LandmassInfo>();
+            ImpactCraters = Array.Empty<ImpactCrater>();
+            Volcanoes = Array.Empty<VolcanoSite>();
+            ResourceDeposits = Array.Empty<ResourceDeposit>();
+            MicroIslands = Array.Empty<MicroIsland>();
 
             CellPlateId = new int[numCells];
             CellCrustType = new CrustType[numCells];
@@ -222,6 +342,12 @@ namespace ProceduralWorldGen.Simulation
             CellErosionDelta = new float[numCells];
             CellAncientOrogeny = new float[numCells];
             CellHotspotIntensity = new float[numCells];
+            CellVolcanism = new float[numCells];
+            CellImpactIntensity = new float[numCells];
+            CellSoilFertility = new float[numCells];
+            CellArchipelagoDensity = new float[numCells];
+            CellPrimaryResource = new ResourceType[numCells];
+            CellDepositIndex = new int[numCells];
             CellLatitude = new float[numCells];
             CellTemperature = new float[numCells];
             CellWindX = new float[numCells];
@@ -251,10 +377,54 @@ namespace ProceduralWorldGen.Simulation
                 CellCrustType[i] = CrustType.Oceanic;
                 CellLandmassCategory[i] = LandmassCategory.Ocean;
                 CellFlowDownstream[i] = -1;
+                CellDepositIndex[i] = -1;
             }
             for (int e = 0; e < numEdges; e++)
             {
                 EdgeOverridingCell[e] = -1;
+            }
+        }
+
+        public static ResourceCategory GetResourceCategory(ResourceType type)
+        {
+            switch (type)
+            {
+                case ResourceType.Iron:
+                case ResourceType.Copper:
+                case ResourceType.Tin:
+                case ResourceType.Aluminium:
+                case ResourceType.Chromium:
+                case ResourceType.Uranium:
+                    return ResourceCategory.IndustrialMetal;
+
+                case ResourceType.Silver:
+                case ResourceType.Gold:
+                case ResourceType.Platinum:
+                case ResourceType.Gems:
+                    return ResourceCategory.PreciousMetal;
+
+                case ResourceType.Coal:
+                case ResourceType.Oil:
+                case ResourceType.Salt:
+                case ResourceType.Saltpeter:
+                case ResourceType.Peat:
+                    return ResourceCategory.EnergyAndMineral;
+
+                case ResourceType.Mithril:
+                case ResourceType.Adamantite:
+                case ResourceType.StarMetal:
+                    return ResourceCategory.FantasyOre;
+
+                case ResourceType.Horses:
+                case ResourceType.Cattle:
+                case ResourceType.Sheep:
+                case ResourceType.Camels:
+                case ResourceType.Elephants:
+                case ResourceType.Llamas:
+                    return ResourceCategory.DomesticableFauna;
+
+                default:
+                    return ResourceCategory.None;
             }
         }
 
