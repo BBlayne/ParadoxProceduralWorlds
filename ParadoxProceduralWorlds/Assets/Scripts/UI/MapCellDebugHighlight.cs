@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using ProceduralWorldGen.DualMesh;
+using ProceduralWorldGen.Simulation;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -99,34 +102,53 @@ public class MapCellDebugHighlight : MonoBehaviour
             {
                 Debug.Log("Clicked RawImage!");
 
-				// UV coordinate on mesh
-				Vector2 uv; 
-				MapUtils.ScreenToUV(rawImage, result.screenPosition, targetCamera, out uv);
+                // UV coordinate on mesh
+                Vector2 uv;
+                if (!MapUtils.ScreenToUV(rawImage, result.screenPosition, targetCamera, out uv))
+                    continue;
 
-				Debug.Log($"UV: {uv}");
+                sourceTexture = mapDisplay.CurrentDisplayTex;
 
-				sourceTexture = mapDisplay.CurrentDisplayTex;
+                var worldGen = WorldGenerator.WorldGeneratorInstance;
+                if (worldGen != null && worldGen.CurrentWorld != null && worldGen.CurrentWorld.DualMesh != null)
+                {
+                    int cellId = worldGen.GetDualMeshCellFromUV(uv);
+                    if (cellId >= 0)
+                    {
+                        WorldMapData data = worldGen.CurrentWorld.worldData;
+                        DualMesh mesh = data.Mesh;
+                        Debug.Log(
+                            $"Selected cell #{cellId} | Land={data.CellIsLand[cellId]} | " +
+                            $"Continent={data.CellContinentId[cellId]} | Plate={data.CellPlateId[cellId]} | " +
+                            $"Elev={data.CellElevation[cellId]:F2} | Temp={data.CellTemperature[cellId]:F2}");
 
-				// Convert UV -> pixel coordinates
-				Vector2Int pixelCoord = UVToPixel(uv, sourceTexture);
+                        Span<Point2D> poly = stackalloc Point2D[64];
+                        int vertCount = mesh.GetCellPolygon(cellId, poly);
+                        int limit = Math.Min(vertCount, 32);
+                        for (int i = 0; i < limit; i++)
+                        {
+                            polygon.Add(new Vector2(
+                                (float)(poly[i].X / mesh.WorldWidth),
+                                (float)(poly[i].Y / mesh.WorldHeight)));
+                        }
 
-				Debug.Log($"Pixel: {pixelCoord}");
+                        HighlightCell();
+                    }
+                    continue;
+                }
 
-				// TODO:
-				// Replace with your actual polygon lookup implementation
-				VCell cell = GetNearestPolygon(pixelCoord);
+                // Legacy fallback when using old PolygonalNodeGraph
+                VCell cell = GetNearestPolygon(uv);
 
-				if (cell != null)
-				{
-					Debug.Log($"Selected cell: {cell.ToString()}");
+                if (cell != null)
+                {
+                    for (int i = 0; i < cell.Vertices.Length; i++)
+                    {
+                        polygon.Add(MapUtils.PixelToUV(cell.Vertices[i].Coords, sourceTexture));
+                    }
 
-					for (int i = 0; i < cell.Vertices.Length; i++) 
-					{
-						polygon.Add(MapUtils.PixelToUV(cell.Vertices[i].Coords, sourceTexture));
-					}
-
-					HighlightCell();
-				}
+                    HighlightCell();
+                }
             }
         }
     }
@@ -168,18 +190,12 @@ public class MapCellDebugHighlight : MonoBehaviour
     // =========================================================
     // Stub for future implementation
     // =========================================================
-    private VCell GetNearestPolygon(Vector2Int pixelCoord)
+    private VCell GetNearestPolygon(Vector2 uv)
     {
-		if (WorldGenerator.WorldGeneratorInstance != null)
-		{
-			VCell cell = WorldGenerator.WorldGeneratorInstance.GetCellFromUV(pixelCoord);			
-			return cell;
-		}
-        // You will implement this later.
-        // Expected behavior:
-        // - Search your polygon dataset
-        // - Find nearest polygon to pixel coordinate
-        // - Return polygon
+        if (WorldGenerator.WorldGeneratorInstance != null)
+        {
+            return WorldGenerator.WorldGeneratorInstance.GetCellFromUV(uv);
+        }
 
         return null;
     }

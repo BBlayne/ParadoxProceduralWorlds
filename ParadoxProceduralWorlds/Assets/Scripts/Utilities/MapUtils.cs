@@ -7,7 +7,6 @@ using TriangleNet.Voronoi;
 using UnityEngine;
 using UnityEngine.AdaptivePerformance.Provider;
 using UnityEngine.UI;
-using static UnityEditor.PlayerSettings;
 using TFace = TriangleNet.Topology.DCEL.Face;
 using THalfEdge = TriangleNet.Topology.DCEL.HalfEdge;
 using TMesh = TriangleNet.Mesh;
@@ -551,72 +550,42 @@ public static class MapUtils
 
 	public static RenderTexture DrawPointsToRenderTexture(Vector2Int InMapSizes, Vector3[] InPoints, Material InMeshMaterial, Color InColour, bool isBGTransparent = true)
 	{
-		RenderTexture PolyMapRT = null;
-		if (InMeshMaterial != null)
-		{
-			InMeshMaterial.SetColor("_Color", InColour);
-			PolyMapRT = new RenderTexture(InMapSizes.x, InMapSizes.y, 0);
-			PolyMapRT = TextureGenerator.BlitPointsToRenderTexture(InPoints, InMapSizes, InMeshMaterial, isBGTransparent);
-		}
-
-		return PolyMapRT;
+		if (InMeshMaterial == null) return null;
+		InMeshMaterial.SetColor("_Color", InColour);
+		return TextureGenerator.BlitPointsToRenderTexture(InPoints, InMapSizes, InMeshMaterial, isBGTransparent);
 	}
 
 	public static RenderTexture RenderPolygonalWireframeMap(Vector2Int InMapSizes, Mesh InMapMesh, Material InMeshMaterial, Color InColour, bool isBGTransparent = true)
 	{
-		RenderTexture PolyMapRT = null;
-		if (InMeshMaterial != null)
-		{
-			InMeshMaterial.SetColor("_Color", InColour);
-			PolyMapRT = new RenderTexture(InMapSizes.x, InMapSizes.y, 0);
-			PolyMapRT = TextureGenerator.BlitMeshToRT(InMapMesh, InMapSizes, InMeshMaterial, true, isBGTransparent);
-		}
-
-		return PolyMapRT;
+		if (InMeshMaterial == null) return null;
+		InMeshMaterial.SetColor("_Color", InColour);
+		return TextureGenerator.BlitMeshToRT(InMapMesh, InMapSizes, InMeshMaterial, true, isBGTransparent);
 	}
 
 	public static RenderTexture RenderPolygonalMap(Mesh InMapMesh, Vector2Int MapSizes, Texture2D InTexture, Material InMeshMaterial, bool InIsDebug = false)
 	{
-		RenderTexture PolyMapRT = null;
-		if (InTexture != null && InMeshMaterial != null)
+		if (InTexture == null || InMeshMaterial == null) return null;
+		InMeshMaterial.mainTexture = InTexture;
+		RenderTexture PolyMapRT = TextureGenerator.BlitMeshToRT(InMapMesh, MapSizes, InMeshMaterial, false, true);
+		if (InIsDebug)
 		{
-			PolyMapRT = new RenderTexture(MapSizes.x, MapSizes.y, 0);
-			InMeshMaterial.mainTexture = InTexture;
-
-			PolyMapRT = TextureGenerator.BlitMeshToRT(InMapMesh, MapSizes, InMeshMaterial, false, true);
-			if (InIsDebug)
-			{
-				TextureGenerator.SaveMapAsPNG(InMapMesh.name + "RenderPolygonalMapDebug", PolyMapRT);
-			}
+			TextureGenerator.SaveMapAsPNG(InMapMesh.name + "RenderPolygonalMapDebug", PolyMapRT);
 		}
-
 		return PolyMapRT;
 	}
 
 	public static RenderTexture RenderPolygonalMap(string InName, Mesh InMapMesh, Texture2D InTexture, Material InMeshMaterial, bool InIsDebug = false)
 	{
-		RenderTexture PolyMapRT = null;
-		if (InTexture != null && InMeshMaterial != null)
-		{
-			PolyMapRT = new RenderTexture(InTexture.width, InTexture.height, 0);
-			InMeshMaterial.mainTexture = InTexture;
-			PolyMapRT = TextureGenerator.BlitMeshToRT(InMapMesh, new Vector2Int(InTexture.width, InTexture.height), InMeshMaterial, false, false);
-		}
-
-		return PolyMapRT;
+		if (InTexture == null || InMeshMaterial == null) return null;
+		InMeshMaterial.mainTexture = InTexture;
+		return TextureGenerator.BlitMeshToRT(InMapMesh, new Vector2Int(InTexture.width, InTexture.height), InMeshMaterial, false, false);
 	}
 
 	public static RenderTexture RenderPolygonalMap(string InName, Vector2Int MapSizes, Mesh InMapMesh, Texture2D InTexture, Material InMeshMaterial, bool InIsDebug = false)
 	{
-		RenderTexture PolyMapRT = null;
-		if (InTexture != null && InMeshMaterial != null)
-		{
-			PolyMapRT = new RenderTexture(MapSizes.x, MapSizes.y, 0);
-			InMeshMaterial.mainTexture = InTexture;
-			PolyMapRT = TextureGenerator.BlitMeshToRT(InMapMesh, new Vector2Int(MapSizes.x, MapSizes.y), InMeshMaterial, false, false);
-		}
-
-		return PolyMapRT;
+		if (InTexture == null || InMeshMaterial == null) return null;
+		InMeshMaterial.mainTexture = InTexture;
+		return TextureGenerator.BlitMeshToRT(InMapMesh, new Vector2Int(MapSizes.x, MapSizes.y), InMeshMaterial, false, false);
 	}
 
 	public async static void SaveMapAsPNG(string InFileName, RenderTexture InTex)

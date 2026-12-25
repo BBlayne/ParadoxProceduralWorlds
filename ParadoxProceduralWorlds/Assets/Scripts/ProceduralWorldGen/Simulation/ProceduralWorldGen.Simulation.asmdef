@@ -1,0 +1,16 @@
+{
+    "name": "ProceduralWorldGen.Simulation",
+    "rootNamespace": "ProceduralWorldGen.Simulation",
+    "references": [
+        "ProceduralWorldGen.DualMesh"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

@@ -5,7 +5,6 @@ using System.Linq;
 using TriangleNet.Geometry;
 using TriangleNet.Voronoi;
 using UnityEngine;
-using static TreeEditor.TreeEditorHelper;
 using TEdge = TriangleNet.Geometry.Edge;
 using TFace = TriangleNet.Topology.DCEL.Face;
 using THalfEdge = TriangleNet.Topology.DCEL.HalfEdge;

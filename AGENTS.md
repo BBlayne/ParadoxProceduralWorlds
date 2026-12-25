@@ -27,12 +27,15 @@ The foundational spatial representation is a **barycentric dual mesh** built fro
 
 - **Engine**: Unity `6000.3.10f1` (Unity 6) project under `ParadoxProceduralWorlds/`.
 - **Key Packages**: `com.unity.burst` (1.8.28), `com.unity.inputsystem`, `com.unity.ugui`, `com.unity.test-framework`.
-- **Active v2 Pipeline** (`ParadoxProceduralWorlds/Assets/Scripts/ProceduralWorldGen/`):
+- **Active Pipeline** (`ParadoxProceduralWorlds/Assets/Scripts/ProceduralWorldGen/`):
   - Entry point: `WorldGenerator.GenerateWorld2()`
-  - Graph generation: `PolygonalNodeGraphGenerator` -> `SiteGenerator` + `TNetNodeGraphFactory` (`TriangleNetTriangulator`) -> `PolygonalNodeGraph`
-  - World simulation: `LandmassGenerator` (tectonic plates & continents via randomized priority flood fill)
+  - Core flat dual-mesh (`DualMesh/`, `ProceduralWorldGen.DualMesh.asmdef`): `IDelaunayTriangulator`, `DelaunatorTriangulator`, `BurstDelaunatorTriangulator`, `DualMesh`, `DualMeshBuilder` (planar + cylindrical seam welding), `SiteDistributor`, `DualMeshUnityMeshBuilder`
+  - World simulation (`Simulation/`, `ProceduralWorldGen.Simulation.asmdef`): `WorldGenerationConfig` (EarthLike, Pangaea, TwinContinents, Archipelago, Custom presets), `WorldMapData` (parallel cell/edge/triangle layers), `TectonicLandmassGenerator` (tectonic plates, convergent/divergent/transform boundary physics, continents, coastlines, orogeny elevation, latitude temperature)
+  - Backend adapters (`DualMeshAdapters/`): `TriangleNetDelaunayAdapter` (isolated outside `DualMesh.asmdef` for A/B benchmarking)
+  - EditMode tests (`Assets/Tests/Editor/`, `ProceduralWorldGen.DualMesh.Tests.asmdef`): `DualMeshTests`, `TectonicWorldTests`
   - Debug/UI picking: `MapCellDebugHighlight`, `WorldGenUIManager`, `MapUtils`, `TextureGenerator`
 - **Legacy / Reference Code** (kept for reference during migration):
+  - `PolygonalNodeGraph`, `PolygonalNodeGraphGenerator`, `TNetNodeGraphFactory`, `TriangleNetTriangulator`, `LandmassGenerator` (earlier OOP v2 prototype)
   - `PolygonalMapGenerator.cs` and `WorldGenerator.GenerateWorld()` (v1 direct-TriangleNet pipeline)
   - `OldBlobScripts/` (earlier prototype scripts)
   - `Graph Map Ideas.txt` and `Graph UML.graphml` (early design notes)

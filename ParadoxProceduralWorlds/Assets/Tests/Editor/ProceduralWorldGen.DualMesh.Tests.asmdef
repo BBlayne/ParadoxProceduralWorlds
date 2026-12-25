@@ -4,7 +4,8 @@
     "references": [
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner",
-        "ProceduralWorldGen.DualMesh"
+        "ProceduralWorldGen.DualMesh",
+        "ProceduralWorldGen.Simulation"
     ],
     "includePlatforms": [
         "Editor"

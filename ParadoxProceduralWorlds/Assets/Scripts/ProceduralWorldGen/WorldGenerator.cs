@@ -1,10 +1,22 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
-using UnityEngine;
-using TMesh = TriangleNet.Mesh;
-using TriangleNet.Voronoi;
+using System.Diagnostics;
+using ProceduralWorldGen.DualMesh;
+using ProceduralWorldGen.Simulation;
 using TMPro;
-using System;
+using TriangleNet.Voronoi;
+using UnityEngine;
+using Debug = UnityEngine.Debug;
+using TMesh = TriangleNet.Mesh;
+
+public enum EMapViewMode
+{
+    Elevation,
+    Continents,
+    TectonicPlates,
+    Temperature
+}
 
 public static class WorldEvents
 {
@@ -56,16 +68,7 @@ public class WorldGenerator : MonoBehaviour
 	}
 
 	private static WorldGenerator Instance = null;
-	public static WorldGenerator WorldGeneratorInstance
-	{
-		get { 
-			if (Instance == null)
-			{
-				Instance = new WorldGenerator();
-			}
-			return Instance; 
-		}
-	}
+	public static WorldGenerator WorldGeneratorInstance => Instance;
 
 	public string SeedString = "Blayne";
 
@@ -102,7 +105,16 @@ public class WorldGenerator : MonoBehaviour
 
 	public Texture2D VoronoiTexture = null;
 
-	public int TargetNumberOfCells = 1000;
+	public int TargetNumberOfCells = 4000;
+
+	[Header("Dual-Mesh World Settings")]
+	public WorldPreset Preset = WorldPreset.EarthLike;
+	public EMapViewMode MapViewMode = EMapViewMode.Elevation;
+	public bool CylindricalWrapX = true;
+	public bool UseBurstTriangulator = true;
+	[Range(0, 4)]
+	public int LloydRelaxationIterations = 1;
+	public SiteLayoutMode SiteLayout = SiteLayoutMode.JitteredGrid;
 
 	[Range(10, 30)]
 	public Vector2Int MapPadding = new Vector2Int(25, 25);
@@ -126,9 +138,9 @@ public class WorldGenerator : MonoBehaviour
 	public int NudgeFactorSE = 1;
 
 	[Range(0.1f, 1.0f)]
-	public float WorldLandmassPercentage = 0.25f;
+	public float WorldLandmassPercentage = 0.30f;
 	public bool bIsRandomFloodFill = false;
-	public bool bOutputDebugMaps = true;
+	public bool bOutputDebugMaps = false;
 
 	[Range(10, 60)]
 	public int NumPoissonSamples = 30;
@@ -206,106 +218,177 @@ public class WorldGenerator : MonoBehaviour
 
 	public void GenerateWorld2()
 	{
+		if (ContinentMapRT != null && ContinentMapRT != PolyMapRT)
+		{
+			ResetRtx(ContinentMapRT);
+		}
 		ResetRtx(PolyMapRT);
+		PolyMapRT = null;
+		ContinentMapRT = null;
 
-		// Initial parameters for testing
-		int MaxWidth = 500;
-		int MaxHeight = 500;
-
-		Vector2Int MapDimensions = new Vector2Int(MaxWidth, MaxHeight);
-		int NumOfSmoothingIterations = 10;
-		bool IsConformingDelaunay = true;
-		Vector2Int MapPadding = new Vector2Int(25, 25);
-
-		int TexturePadding = 100;
-		int TextureHalfPadding = TexturePadding / 2;
-		int MaxTextureWidth = MaxWidth + TexturePadding;
-		int MaxTextureHeight = MaxHeight + TexturePadding;
-		Vector2Int RenderTextureSizes = new Vector2Int(MaxTextureWidth, MaxTextureHeight);
-
-		int TargetNumberOfCells = 100;
-		int NumPoissonSamples = 30;
-		string RandomSeedString = "Blayne";
-		ESiteDistribution SiteDistributionMode = ESiteDistribution.RANDOM_MIRRORED;
-		List<Vector3> ListOfInitialSites = new List<Vector3>();
-
-		// four initial corners
-		Vector3 BottemLeft = new Vector3(TextureHalfPadding, TextureHalfPadding, 0.0f);
-		Vector3 BottemRight = new Vector3(TextureHalfPadding + MaxWidth - 1.0f, TextureHalfPadding, 0.0f);
-		Vector3 TopLeft = new Vector3(TextureHalfPadding, TextureHalfPadding + MaxHeight - 1.0f, 0.0f);
-		Vector3 TopRight = new Vector3(TextureHalfPadding + MaxWidth - 1.0f, TextureHalfPadding + MaxHeight - 1.0f, 0.0f);
-
-		ListOfInitialSites.Add(BottemLeft); // Bottom Left in Image Programs / Texture Space
-		ListOfInitialSites.Add(TopRight); // Top right in Image Programs / Texture Space
-		ListOfInitialSites.Add(TopLeft); // Top Left
-		ListOfInitialSites.Add(BottemRight); // Bottom Right
-
-		PolygonalNodeGraphGenerator PolygonalGraphGenerator = new PolygonalNodeGraphGenerator();
-		PolygonalNodeGraphGeneratorSettings PolygonalGraphSettings = new PolygonalNodeGraphGeneratorSettings();
-
-		TriangulationConfig triangulationConfig = new TriangulationConfig();
-		triangulationConfig.IsConforming = IsConformingDelaunay;
-		triangulationConfig.NumSmoothingIterations = NumOfSmoothingIterations;
-		triangulationConfig.MapDimensions = MapDimensions;
-		triangulationConfig.TextureDimensions = RenderTextureSizes;
-		triangulationConfig.NumRelaxationIterations = 5;
-		triangulationConfig.VoronoiRelaxationEnabled = true;
-
-		SiteGeneratorConfig siteGeneratorConfig = new SiteGeneratorConfig();
-
-		siteGeneratorConfig.SiteDistributionMode = SiteDistributionMode;
-		siteGeneratorConfig.MapPadding = MapPadding;
-		siteGeneratorConfig.TextureDimensions = RenderTextureSizes;
-		siteGeneratorConfig.TargetNumSites = TargetNumberOfCells;
-		siteGeneratorConfig.MapDimensions = MapDimensions;
-		siteGeneratorConfig.InitialSites = ListOfInitialSites;
-		siteGeneratorConfig.NumPoissonSamples = NumPoissonSamples;
-		siteGeneratorConfig.SeedString = RandomSeedString;
-		siteGeneratorConfig.UseRandomSeed = true;
-
-		PolygonalGraphSettings.TriangulationConfiguration = triangulationConfig;
-		PolygonalGraphSettings.SiteGenerationConfig = siteGeneratorConfig;
-		PolygonalGraphGenerator.MapSettings = PolygonalGraphSettings;
-		PolygonalGraphGenerator.SiteConfig = siteGeneratorConfig;
-		PolygonalGraphGenerator.Init();
-
-		PolygonalNodeGraph nodeGraph = PolygonalGraphGenerator.Generate() as PolygonalNodeGraph;
-
-		Mesh VorGraphMesh = nodeGraph.GenerateUnityMeshFromGraph(EUnityMeshMode.VORONOI_WIRE);
-		Mesh TriGraphMesh = nodeGraph.GenerateUnityMeshFromGraph(EUnityMeshMode.DELAUNAY);
-
-		Material PointDebugMaterial = new Material(TextureGenerator.GetUnlitMaterial());
-		PointDebugMaterial.SetColor(0, Color.red);
-
-		RenderTexture PointsRenderTexture = MapUtils.DrawPointsToRenderTexture(RenderTextureSizes, nodeGraph.CellCoordinates, PointDebugMaterial, Color.red, true);
-		SaveMapAsPNG("TestDelaunaySites_RTex", PointsRenderTexture);
-
-		RenderTexture VoronoiGraphRTex = MapUtils.RenderPolygonalWireframeMap(RenderTextureSizes, VorGraphMesh, TextureGenerator.GetUnlitMaterial(), Color.white, false);
-		SaveMapAsPNG("TestVoronoiNodeGraph_RTex", VoronoiGraphRTex);
-
-		RenderTexture TriangleGraphRTex = MapUtils.RenderPolygonalWireframeMap(RenderTextureSizes, TriGraphMesh, TextureGenerator.GetUnlitMaterial(), Color.yellow, false);
-		SaveMapAsPNG("TestTriangleNodeGraph_RTex", TriangleGraphRTex);
-
-		PolyMapRT = VoronoiGraphRTex;
-
-		LandmassGenerator landmassGenerator = new LandmassGenerator();
-		landmassGenerator.DebugMapEnabled = true;
-		landmassGenerator.Generate(nodeGraph);
-
-		if (landmassGenerator.ContinentRTex != null)
+		if (CurrentWorld == null)
 		{
-			UpdateMapDisplay(landmassGenerator.ContinentRTex, RenderTextureSizes);
-			SaveMapAsPNG("TestTectonicPlatesMap_RTex", landmassGenerator.TectonicPlatesRTex);
-			SaveMapAsPNG("TestContinentPlatesMap_RTex", landmassGenerator.ContinentRTex);
-		}
-		else
-		{
-			UpdateMapDisplay(PolyMapRT, RenderTextureSizes);
+			CurrentWorld = new World();
 		}
 
-		CurrentWorld.nodeGraph = nodeGraph;
+		int mapWidth = worldSettings._worldWidth >= 256 ? worldSettings._worldWidth : 1024;
+		int mapHeight = worldSettings._worldHeight >= 256 ? worldSettings._worldHeight : 512;
+		Vector2Int renderSize = new Vector2Int(mapWidth, mapHeight);
+
+		int seed = string.IsNullOrEmpty(SeedString) ? 42 : SeedString.GetHashCode();
+		WorldGenerationConfig config = WorldGenerationConfig.FromPreset(
+			Preset,
+			seed: seed,
+			targetCells: Mathf.Max(100, TargetNumberOfCells),
+			width: mapWidth,
+			height: mapHeight);
+
+		config.CylindricalWrapX = CylindricalWrapX;
+		config.SiteLayout = SiteLayout;
+		config.LloydRelaxationIterations = LloydRelaxationIterations;
+		if (Preset == WorldPreset.Custom)
+		{
+			config.NumTectonicPlates = Mathf.Max(2, NumberOfTectonicPlates);
+			config.NumContinents = Mathf.Max(1, NumberOfContinents);
+			config.LandToWaterRatio = Mathf.Clamp(WorldLandmassPercentage, 0.05f, 0.95f);
+		}
+
+		IDelaunayTriangulator triangulator = UseBurstTriangulator
+			? (IDelaunayTriangulator)new BurstDelaunatorTriangulator()
+			: new DelaunatorTriangulator();
+
+		var sw = Stopwatch.StartNew();
+		WorldMapData worldData = TectonicLandmassGenerator.GenerateWorld(config, triangulator);
+		sw.Stop();
+
+		DualMesh mesh = worldData.Mesh;
+		Debug.Log(
+			$"[WorldGenerator] Generated {mesh.NumCells} cells, {mesh.NumTriangles} tris, {mesh.NumEdges} edges " +
+			$"({(mesh.IsCylindrical ? "Cylindrical" : "Planar")}, {triangulator.Name}) in {sw.ElapsedMilliseconds} ms | " +
+			$"Land={worldData.ComputeActualLandFraction() * 100f:F1}% | Plates={worldData.NumPlates}");
+
+		CurrentWorld.worldData = worldData;
+
+		Mesh filledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, duplicateSeamCells: mesh.IsCylindrical);
+		Color32[] cellColors = BuildCellPaletteForViewMode(worldData, MapViewMode);
+		Texture2D paletteTex = DualMeshUnityMeshBuilder.BuildCellColorTexture(mesh.NumCells, cellColors);
+
+		ContinentMapRT = MapUtils.RenderPolygonalMap(
+			filledMesh,
+			renderSize,
+			paletteTex,
+			TextureGenerator.GetUnlitTextureMaterial(),
+			bOutputDebugMaps);
+
+		PolyMapRT = ContinentMapRT;
+		UpdateMapDisplay(ContinentMapRT, renderSize);
+
+		if (bOutputDebugMaps)
+		{
+			Mesh wireMesh = DualMeshUnityMeshBuilder.BuildVoronoiWireframeMesh(mesh);
+			RenderTexture wireRT = MapUtils.RenderPolygonalWireframeMap(
+				renderSize,
+				wireMesh,
+				TextureGenerator.GetUnlitMaterial(),
+				Color.white,
+				isBGTransparent: false);
+			SaveMapAsPNG("DualMesh_VoronoiWire", wireRT);
+			SaveMapAsPNG("DualMesh_WorldMap", ContinentMapRT);
+			ResetRtx(wireRT);
+			Destroy(wireMesh);
+		}
+
+		Destroy(paletteTex);
+		Destroy(filledMesh);
 
 		WorldEvents.BroadcastWorldMapGenerationFinished();
+	}
+
+	private static Color32[] BuildCellPaletteForViewMode(WorldMapData data, EMapViewMode viewMode)
+	{
+		int n = data.NumCells;
+		var colors = new Color32[n];
+
+		switch (viewMode)
+		{
+			case EMapViewMode.TectonicPlates:
+			{
+				var platePalette = BuildDistinctPalette(data.NumPlates, data.Config.Seed + 17);
+				for (int c = 0; c < n; c++)
+				{
+					int p = data.CellPlateId[c];
+					colors[c] = (p >= 0 && p < platePalette.Length) ? platePalette[p] : new Color32(40, 40, 40, 255);
+				}
+				break;
+			}
+			case EMapViewMode.Continents:
+			{
+				var contPalette = BuildDistinctPalette(data.NumContinents + 1, data.Config.Seed + 31);
+				contPalette[0] = new Color32(24, 62, 128, 255); // Ocean
+				for (int c = 0; c < n; c++)
+				{
+					int cid = data.CellContinentId[c];
+					colors[c] = (cid >= 0 && cid < contPalette.Length) ? contPalette[cid] : contPalette[0];
+				}
+				break;
+			}
+			case EMapViewMode.Temperature:
+			{
+				for (int c = 0; c < n; c++)
+				{
+					float t = data.CellTemperature[c];
+					Color col = Color.Lerp(new Color(0.75f, 0.88f, 1.0f), new Color(0.95f, 0.28f, 0.12f), t);
+					if (!data.CellIsLand[c]) col *= 0.6f;
+					col.a = 1f;
+					colors[c] = col;
+				}
+				break;
+			}
+			case EMapViewMode.Elevation:
+			default:
+			{
+				for (int c = 0; c < n; c++)
+				{
+					float e = data.CellElevation[c];
+					Color col;
+					if (!data.CellIsLand[c])
+					{
+						float depth = Mathf.Clamp01(-e);
+						col = Color.Lerp(new Color(0.18f, 0.45f, 0.72f), new Color(0.05f, 0.14f, 0.34f), depth);
+					}
+					else if (e < 0.25f)
+					{
+						col = Color.Lerp(new Color(0.26f, 0.56f, 0.25f), new Color(0.45f, 0.64f, 0.28f), e / 0.25f);
+					}
+					else if (e < 0.60f)
+					{
+						col = Color.Lerp(new Color(0.45f, 0.64f, 0.28f), new Color(0.58f, 0.47f, 0.32f), (e - 0.25f) / 0.35f);
+					}
+					else
+					{
+						col = Color.Lerp(new Color(0.58f, 0.47f, 0.32f), new Color(0.94f, 0.94f, 0.96f), Mathf.Clamp01((e - 0.60f) / 0.40f));
+					}
+					colors[c] = col;
+				}
+				break;
+			}
+		}
+
+		return colors;
+	}
+
+	private static Color32[] BuildDistinctPalette(int count, int seed)
+	{
+		var rng = new System.Random(seed);
+		var palette = new Color32[Mathf.Max(1, count)];
+		for (int i = 0; i < palette.Length; i++)
+		{
+			float h = ((i * 0.61803398875f) + (float)rng.NextDouble() * 0.08f) % 1.0f;
+			float s = 0.60f + (float)rng.NextDouble() * 0.25f;
+			float v = 0.72f + (float)rng.NextDouble() * 0.22f;
+			palette[i] = Color.HSVToRGB(h, s, v);
+		}
+		return palette;
 	}
 
 	public void GenerateWorld()
@@ -650,21 +733,28 @@ public class WorldGenerator : MonoBehaviour
 		}
 	}
 
+	public int GetDualMeshCellFromUV(Vector2 uv)
+	{
+		if (CurrentWorld == null || CurrentWorld.DualMesh == null)
+			return -1;
+
+		DualMesh mesh = CurrentWorld.DualMesh;
+		var worldPt = new Point2D(uv.x * mesh.WorldWidth, uv.y * mesh.WorldHeight);
+		return mesh.FindNearestCell(worldPt);
+	}
+
 	public VCell GetCellFromUV(Vector2 uvs)
 	{
-		if (mapDisplay == null && 
-			CurrentWorld != null && 
-			CurrentWorld.nodeGraph != null
-			)
+		if (mapDisplay == null || CurrentWorld == null || CurrentWorld.nodeGraph == null)
 		{
 			return null;
-		}			
+		}
 
 		Texture2D tex = mapDisplay.CurrentDisplayTex;
 		Vector2Int pixelCoords = MapUtils.UVToPixel(uvs, tex);
 
-		int CellID = CurrentWorld.nodeGraph.GetCellIDFromCoordinate(uvs);
-		if (CellID != -1 && CellID >= 0 && CellID < CurrentWorld.nodeGraph.GetNumCells()) 
+		int CellID = CurrentWorld.nodeGraph.GetCellIDFromCoordinate(new Vector3(pixelCoords.x, pixelCoords.y, 0f));
+		if (CellID >= 0 && CellID < CurrentWorld.nodeGraph.GetNumCells())
 		{
 			return CurrentWorld.nodeGraph.Cells[CellID];
 		}
