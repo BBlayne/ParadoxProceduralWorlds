@@ -52,13 +52,16 @@ namespace ProceduralWorldGen.Simulation
         public ContinentDistributionMode ContinentDistribution;
 
         public float PlateBoundaryMountainStrength;
+        public float AncientOrogenyStrength;
+        public int AncientOrogenyEpochs;
+        public int NumHotspots;
         public float ElevationNoiseAmplitude;
         public float PlateCohesionBias;
 
         public static WorldGenerationConfig FromPreset(
             WorldPreset preset,
             int seed = 42,
-            int targetCells = 4000,
+            int targetCells = 50000,
             double width = 2048.0,
             double height = 1024.0)
         {
@@ -68,48 +71,60 @@ namespace ProceduralWorldGen.Simulation
                 Preset = preset,
                 WorldWidth = width,
                 WorldHeight = height,
-                TargetNumCells = Math.Max(50, targetCells),
+                TargetNumCells = Math.Max(100, targetCells),
                 CylindricalWrapX = true,
                 SiteLayout = SiteLayoutMode.JitteredGrid,
                 SiteJitter = 0.75,
                 LloydRelaxationIterations = 1,
-                NumTectonicPlates = 14,
+                NumTectonicPlates = 16,
                 ContinentalPlateRatio = 0.45f,
-                NumContinents = 5,
+                NumContinents = 7,
                 LandToWaterRatio = 0.30f,
                 ContinentDistribution = ContinentDistributionMode.Eurasia,
-                PlateBoundaryMountainStrength = 0.65f,
-                ElevationNoiseAmplitude = 0.18f,
+                PlateBoundaryMountainStrength = 0.72f,
+                AncientOrogenyStrength = 0.42f,
+                AncientOrogenyEpochs = 2,
+                NumHotspots = 8,
+                ElevationNoiseAmplitude = 0.16f,
                 PlateCohesionBias = 0.45f
             };
 
             switch (preset)
             {
                 case WorldPreset.EarthLike:
-                    cfg.NumTectonicPlates = 14;
+                    cfg.NumTectonicPlates = 16;
                     cfg.ContinentalPlateRatio = 0.45f;
-                    cfg.NumContinents = 5;
+                    cfg.NumContinents = 7;
                     cfg.LandToWaterRatio = 0.30f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Eurasia;
-                    cfg.PlateBoundaryMountainStrength = 0.65f;
+                    cfg.PlateBoundaryMountainStrength = 0.72f;
+                    cfg.AncientOrogenyStrength = 0.42f;
+                    cfg.AncientOrogenyEpochs = 2;
+                    cfg.NumHotspots = 8;
                     break;
 
                 case WorldPreset.Pangaea:
-                    cfg.NumTectonicPlates = 10;
+                    cfg.NumTectonicPlates = 12;
                     cfg.ContinentalPlateRatio = 0.50f;
                     cfg.NumContinents = 3;
                     cfg.LandToWaterRatio = 0.38f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Megacontinent;
-                    cfg.PlateBoundaryMountainStrength = 0.75f;
+                    cfg.PlateBoundaryMountainStrength = 0.80f;
+                    cfg.AncientOrogenyStrength = 0.50f;
+                    cfg.AncientOrogenyEpochs = 2;
+                    cfg.NumHotspots = 6;
                     break;
 
                 case WorldPreset.TwinContinents:
-                    cfg.NumTectonicPlates = 12;
+                    cfg.NumTectonicPlates = 14;
                     cfg.ContinentalPlateRatio = 0.45f;
                     cfg.NumContinents = 2;
                     cfg.LandToWaterRatio = 0.32f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Balanced;
-                    cfg.PlateBoundaryMountainStrength = 0.60f;
+                    cfg.PlateBoundaryMountainStrength = 0.65f;
+                    cfg.AncientOrogenyStrength = 0.38f;
+                    cfg.AncientOrogenyEpochs = 2;
+                    cfg.NumHotspots = 6;
                     break;
 
                 case WorldPreset.Archipelago:
@@ -118,7 +133,10 @@ namespace ProceduralWorldGen.Simulation
                     cfg.NumContinents = 12;
                     cfg.LandToWaterRatio = 0.22f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Archipelago;
-                    cfg.PlateBoundaryMountainStrength = 0.55f;
+                    cfg.PlateBoundaryMountainStrength = 0.60f;
+                    cfg.AncientOrogenyStrength = 0.25f;
+                    cfg.AncientOrogenyEpochs = 1;
+                    cfg.NumHotspots = 12;
                     cfg.PlateCohesionBias = 0.25f;
                     break;
             }

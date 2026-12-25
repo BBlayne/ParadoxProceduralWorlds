@@ -10,26 +10,22 @@ using UnityEngine;
 using Debug = UnityEngine.Debug;
 using TMesh = TriangleNet.Mesh;
 
-public enum EMapViewMode
-{
-    Elevation,
-    Continents,
-    TectonicPlates,
-    Temperature
-}
-
 #if UNITY_6000_7_OR_NEWER
 [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
 #endif
 public static partial class WorldEvents
 {
-    // Static global event
     public static Action OnWorldMapGenerationFinished;
+    public static Action<int> OnMapCellSelected;
 
-    // Optional helper function for invoking safely
     public static void BroadcastWorldMapGenerationFinished()
     {
         OnWorldMapGenerationFinished?.Invoke();
+    }
+
+    public static void BroadcastMapCellSelected(int cellId)
+    {
+        OnMapCellSelected?.Invoke(cellId);
     }
 }
 
@@ -87,6 +83,13 @@ public partial class WorldGenerator : MonoBehaviour
 	private RenderTexture _silhouetteMap = null;
 	private RenderTexture PolyMapRT = null;
 	private RenderTexture ContinentMapRT = null;
+	private RenderTexture _overlayRT = null;
+	private RenderTexture _selectionRT = null;
+	private Mesh _cachedFilledMesh = null;
+	private Vector2Int _lastRenderSize = new Vector2Int(2048, 1024);
+
+	public long LastGenerationMs { get; private set; }
+	public int SelectedCellId { get; private set; } = -1;
 
 	struct Edge
 	{
@@ -106,11 +109,12 @@ public partial class WorldGenerator : MonoBehaviour
 
 	public Texture2D VoronoiTexture = null;
 
-	public int TargetNumberOfCells = 4000;
+	public int TargetNumberOfCells = 50000;
 
 	[Header("Dual-Mesh World Settings")]
 	public WorldPreset Preset = WorldPreset.EarthLike;
-	public EMapViewMode MapViewMode = EMapViewMode.Elevation;
+	public EMapViewMode MapViewMode = EMapViewMode.TerrainRelief;
+	public MapOverlayOptions OverlayOptions = MapOverlayOptions.Default;
 	public bool CylindricalWrapX = true;
 	public bool UseBurstTriangulator = true;
 	[Range(0, 4)]
@@ -121,10 +125,10 @@ public partial class WorldGenerator : MonoBehaviour
 	public Vector2Int MapPadding = new Vector2Int(25, 25);
 
 	[Range(2, 40)]
-	public int NumberOfTectonicPlates = 30;
+	public int NumberOfTectonicPlates = 16;
 
-	[Range(1, 10)]
-	public int NumberOfContinents = 3;
+	[Range(1, 14)]
+	public int NumberOfContinents = 7;
 
 	[Range(-100, 100)]
 	public int NudgeFactorSW = 1;
@@ -189,18 +193,34 @@ public partial class WorldGenerator : MonoBehaviour
 	// Start is called before the first frame update
 	void Start()
 	{
-		//var timer = new System.Diagnostics.Stopwatch();
-		//timer.Start();
-
 		AppPath = Application.dataPath + "/../ExportedImages/";
-
 		CurrentWorld = new World();
-
 		_oldWorldSettings = worldSettings;
 
-		//GenerateWorld();
+		// Ensure play-mode defaults & HUD exist so TestScene opens directly into a full-globe 50k EarthLike view
+		bOutputDebugMaps = false;
+		if (FindAnyObjectByType<WorldGenRuntimeUI>() == null)
+		{
+			var hudObj = new GameObject("WorldGenRuntimeUI");
+			hudObj.AddComponent<WorldGenRuntimeUI>();
+		}
 
-		GenerateWorld2();
+		var defaultCfg = WorldGenerationConfig.FromPreset(
+			WorldPreset.EarthLike,
+			seed: string.IsNullOrEmpty(SeedString) ? 42 : SeedString.GetHashCode(),
+			targetCells: 50000,
+			width: worldSettings._worldWidth >= 256 ? worldSettings._worldWidth : 2048,
+			height: worldSettings._worldHeight >= 256 ? worldSettings._worldHeight : 1024);
+
+		TargetNumberOfCells = defaultCfg.TargetNumCells;
+		NumberOfTectonicPlates = defaultCfg.NumTectonicPlates;
+		NumberOfContinents = defaultCfg.NumContinents;
+		WorldLandmassPercentage = defaultCfg.LandToWaterRatio;
+		Preset = WorldPreset.EarthLike;
+		MapViewMode = EMapViewMode.TerrainRelief;
+		OverlayOptions = MapOverlayOptions.Default;
+
+		GenerateWorldWithConfig(defaultCfg);
 	}
 
 	void Awake()
@@ -219,40 +239,42 @@ public partial class WorldGenerator : MonoBehaviour
 
 	public void GenerateWorld2()
 	{
-		if (ContinentMapRT != null && ContinentMapRT != PolyMapRT)
-		{
-			ResetRtx(ContinentMapRT);
-		}
-		ResetRtx(PolyMapRT);
-		PolyMapRT = null;
-		ContinentMapRT = null;
-
-		if (CurrentWorld == null)
-		{
-			CurrentWorld = new World();
-		}
-
-		int mapWidth = worldSettings._worldWidth >= 256 ? worldSettings._worldWidth : 1024;
-		int mapHeight = worldSettings._worldHeight >= 256 ? worldSettings._worldHeight : 512;
-		Vector2Int renderSize = new Vector2Int(mapWidth, mapHeight);
-
+		int mapWidth = worldSettings._worldWidth >= 256 ? worldSettings._worldWidth : 2048;
+		int mapHeight = worldSettings._worldHeight >= 256 ? worldSettings._worldHeight : 1024;
 		int seed = string.IsNullOrEmpty(SeedString) ? 42 : SeedString.GetHashCode();
+
 		WorldGenerationConfig config = WorldGenerationConfig.FromPreset(
 			Preset,
 			seed: seed,
-			targetCells: Mathf.Max(100, TargetNumberOfCells),
+			targetCells: Mathf.Clamp(TargetNumberOfCells, 1000, 100000),
 			width: mapWidth,
 			height: mapHeight);
 
 		config.CylindricalWrapX = CylindricalWrapX;
 		config.SiteLayout = SiteLayout;
 		config.LloydRelaxationIterations = LloydRelaxationIterations;
-		if (Preset == WorldPreset.Custom)
+		config.NumTectonicPlates = Mathf.Clamp(NumberOfTectonicPlates, 4, 30);
+		config.NumContinents = Mathf.Clamp(NumberOfContinents, 1, 14);
+		config.LandToWaterRatio = Mathf.Clamp(WorldLandmassPercentage, 0.05f, 0.90f);
+
+		GenerateWorldWithConfig(config);
+	}
+
+	public void GenerateWorldWithConfig(WorldGenerationConfig config)
+	{
+		if (CurrentWorld == null)
+			CurrentWorld = new World();
+
+		int mapWidth = Mathf.Max(256, (int)config.WorldWidth);
+		int mapHeight = Mathf.Max(256, (int)config.WorldHeight);
+		_lastRenderSize = new Vector2Int(mapWidth, mapHeight);
+
+		if (_cachedFilledMesh != null)
 		{
-			config.NumTectonicPlates = Mathf.Max(2, NumberOfTectonicPlates);
-			config.NumContinents = Mathf.Max(1, NumberOfContinents);
-			config.LandToWaterRatio = Mathf.Clamp(WorldLandmassPercentage, 0.05f, 0.95f);
+			Destroy(_cachedFilledMesh);
+			_cachedFilledMesh = null;
 		}
+		ClearSelection();
 
 		IDelaunayTriangulator triangulator = UseBurstTriangulator
 			? (IDelaunayTriangulator)new BurstDelaunatorTriangulator()
@@ -260,136 +282,128 @@ public partial class WorldGenerator : MonoBehaviour
 
 		var sw = Stopwatch.StartNew();
 		WorldMapData worldData = TectonicLandmassGenerator.GenerateWorld(config, triangulator);
-		sw.Stop();
-
 		DualMesh mesh = worldData.Mesh;
+		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, duplicateSeamCells: mesh.IsCylindrical);
+		sw.Stop();
+		LastGenerationMs = sw.ElapsedMilliseconds;
+
 		Debug.Log(
 			$"[WorldGenerator] Generated {mesh.NumCells} cells, {mesh.NumTriangles} tris, {mesh.NumEdges} edges " +
-			$"({(mesh.IsCylindrical ? "Cylindrical" : "Planar")}, {triangulator.Name}) in {sw.ElapsedMilliseconds} ms | " +
-			$"Land={worldData.ComputeActualLandFraction() * 100f:F1}% | Plates={worldData.NumPlates}");
+			$"({config.Preset}, {(mesh.IsCylindrical ? "Cylindrical" : "Planar")}, {triangulator.Name}) in {LastGenerationMs} ms | " +
+			$"Land={worldData.ComputeActualLandFraction() * 100f:F1}% | Plates={worldData.NumPlates} | Hotspots={worldData.NumHotspots}");
 
 		CurrentWorld.worldData = worldData;
 
-		Mesh filledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, duplicateSeamCells: mesh.IsCylindrical);
-		Color32[] cellColors = BuildCellPaletteForViewMode(worldData, MapViewMode);
-		Texture2D paletteTex = DualMeshUnityMeshBuilder.BuildCellColorTexture(mesh.NumCells, cellColors);
+		RefreshBaseMapView();
+		RefreshOverlays();
 
-		ContinentMapRT = MapUtils.RenderPolygonalMap(
-			filledMesh,
-			renderSize,
-			paletteTex,
-			TextureGenerator.GetUnlitTextureMaterial(),
-			bOutputDebugMaps);
-
-		PolyMapRT = ContinentMapRT;
-		UpdateMapDisplay(ContinentMapRT, renderSize);
-
-		if (bOutputDebugMaps)
+		if (bOutputDebugMaps && ContinentMapRT != null)
 		{
-			Mesh wireMesh = DualMeshUnityMeshBuilder.BuildVoronoiWireframeMesh(mesh);
-			RenderTexture wireRT = MapUtils.RenderPolygonalWireframeMap(
-				renderSize,
-				wireMesh,
-				TextureGenerator.GetUnlitMaterial(),
-				Color.white,
-				isBGTransparent: false);
-			SaveMapAsPNG("DualMesh_VoronoiWire", wireRT);
 			SaveMapAsPNG("DualMesh_WorldMap", ContinentMapRT);
-			ResetRtx(wireRT);
-			Destroy(wireMesh);
 		}
-
-		Destroy(paletteTex);
-		Destroy(filledMesh);
 
 		WorldEvents.BroadcastWorldMapGenerationFinished();
 	}
 
-	private static Color32[] BuildCellPaletteForViewMode(WorldMapData data, EMapViewMode viewMode)
+	/// <summary>Re-renders the base map palette texture without rebuilding the DualMesh or simulation.</summary>
+	public void RefreshBaseMapView()
 	{
-		int n = data.NumCells;
-		var colors = new Color32[n];
+		if (CurrentWorld == null || CurrentWorld.worldData == null || _cachedFilledMesh == null)
+			return;
 
-		switch (viewMode)
-		{
-			case EMapViewMode.TectonicPlates:
-			{
-				var platePalette = BuildDistinctPalette(data.NumPlates, data.Config.Seed + 17);
-				for (int c = 0; c < n; c++)
-				{
-					int p = data.CellPlateId[c];
-					colors[c] = (p >= 0 && p < platePalette.Length) ? platePalette[p] : new Color32(40, 40, 40, 255);
-				}
-				break;
-			}
-			case EMapViewMode.Continents:
-			{
-				var contPalette = BuildDistinctPalette(data.NumContinents + 1, data.Config.Seed + 31);
-				contPalette[0] = new Color32(24, 62, 128, 255); // Ocean
-				for (int c = 0; c < n; c++)
-				{
-					int cid = data.CellContinentId[c];
-					colors[c] = (cid >= 0 && cid < contPalette.Length) ? contPalette[cid] : contPalette[0];
-				}
-				break;
-			}
-			case EMapViewMode.Temperature:
-			{
-				for (int c = 0; c < n; c++)
-				{
-					float t = data.CellTemperature[c];
-					Color col = Color.Lerp(new Color(0.75f, 0.88f, 1.0f), new Color(0.95f, 0.28f, 0.12f), t);
-					if (!data.CellIsLand[c]) col *= 0.6f;
-					col.a = 1f;
-					colors[c] = col;
-				}
-				break;
-			}
-			case EMapViewMode.Elevation:
-			default:
-			{
-				for (int c = 0; c < n; c++)
-				{
-					float e = data.CellElevation[c];
-					Color col;
-					if (!data.CellIsLand[c])
-					{
-						float depth = Mathf.Clamp01(-e);
-						col = Color.Lerp(new Color(0.18f, 0.45f, 0.72f), new Color(0.05f, 0.14f, 0.34f), depth);
-					}
-					else if (e < 0.25f)
-					{
-						col = Color.Lerp(new Color(0.26f, 0.56f, 0.25f), new Color(0.45f, 0.64f, 0.28f), e / 0.25f);
-					}
-					else if (e < 0.60f)
-					{
-						col = Color.Lerp(new Color(0.45f, 0.64f, 0.28f), new Color(0.58f, 0.47f, 0.32f), (e - 0.25f) / 0.35f);
-					}
-					else
-					{
-						col = Color.Lerp(new Color(0.58f, 0.47f, 0.32f), new Color(0.94f, 0.94f, 0.96f), Mathf.Clamp01((e - 0.60f) / 0.40f));
-					}
-					colors[c] = col;
-				}
-				break;
-			}
-		}
+		if (ContinentMapRT != null && ContinentMapRT != PolyMapRT)
+			ResetRtx(ContinentMapRT);
+		ResetRtx(PolyMapRT);
+		PolyMapRT = null;
+		ContinentMapRT = null;
 
-		return colors;
+		WorldMapData worldData = CurrentWorld.worldData;
+		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
+		Texture2D paletteTex = DualMeshUnityMeshBuilder.BuildCellColorTexture(worldData.NumCells, cellColors);
+
+		ContinentMapRT = MapUtils.RenderPolygonalMap(
+			_cachedFilledMesh,
+			_lastRenderSize,
+			paletteTex,
+			TextureGenerator.GetUnlitTextureMaterial(),
+			false);
+
+		PolyMapRT = ContinentMapRT;
+		UpdateMapDisplayFast(ContinentMapRT, _lastRenderSize);
+		Destroy(paletteTex);
 	}
 
-	private static Color32[] BuildDistinctPalette(int count, int seed)
+	/// <summary>Re-renders stackable tectonic overlays (boundaries, arrows, ancient sutures, hotspots, wireframe).</summary>
+	public void RefreshOverlays()
 	{
-		var rng = new System.Random(seed);
-		var palette = new Color32[Mathf.Max(1, count)];
-		for (int i = 0; i < palette.Length; i++)
+		ResetRtx(_overlayRT);
+		_overlayRT = null;
+
+		if (CurrentWorld == null || CurrentWorld.worldData == null || mapDisplay == null)
+			return;
+
+		_overlayRT = WorldMapOverlayRenderer.RenderOverlays(CurrentWorld.worldData, _lastRenderSize, OverlayOptions);
+
+		Material uiMat = mapDisplay.MapUIMaterial;
+		if (uiMat != null)
 		{
-			float h = ((i * 0.61803398875f) + (float)rng.NextDouble() * 0.08f) % 1.0f;
-			float s = 0.60f + (float)rng.NextDouble() * 0.25f;
-			float v = 0.72f + (float)rng.NextDouble() * 0.22f;
-			palette[i] = Color.HSVToRGB(h, s, v);
+			uiMat.SetTexture("_OverlayTex", _overlayRT);
+			uiMat.SetFloat("_HasOverlay", _overlayRT != null ? 1f : 0f);
 		}
-		return palette;
+	}
+
+	/// <summary>Selects a cell, renders its cell+neighbor highlight overlay, and notifies the Cell Inspector UI.</summary>
+	public void SelectCell(int cellId)
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null || cellId < 0 || cellId >= CurrentWorld.worldData.NumCells)
+		{
+			ClearSelection();
+			return;
+		}
+
+		SelectedCellId = cellId;
+		ResetRtx(_selectionRT);
+		_selectionRT = WorldMapOverlayRenderer.RenderSelectionHighlight(CurrentWorld.worldData, cellId, _lastRenderSize);
+
+		Material uiMat = mapDisplay != null ? mapDisplay.MapUIMaterial : null;
+		if (uiMat != null)
+		{
+			uiMat.SetTexture("_SelectionTex", _selectionRT);
+			uiMat.SetFloat("_HasSelection", _selectionRT != null ? 1f : 0f);
+			uiMat.SetInt("_VertexCount", 0);
+		}
+
+		WorldEvents.BroadcastMapCellSelected(cellId);
+	}
+
+	public void ClearSelection()
+	{
+		SelectedCellId = -1;
+		ResetRtx(_selectionRT);
+		_selectionRT = null;
+
+		Material uiMat = mapDisplay != null ? mapDisplay.MapUIMaterial : null;
+		if (uiMat != null)
+		{
+			uiMat.SetFloat("_HasSelection", 0f);
+			uiMat.SetInt("_VertexCount", 0);
+		}
+
+		WorldEvents.BroadcastMapCellSelected(-1);
+	}
+
+	private void UpdateMapDisplayFast(RenderTexture inMapRtx, Vector2Int inWorldSizes)
+	{
+		if (mapDisplay == null || inMapRtx == null || mapDisplay.MapDisplayImgTarget == null)
+			return;
+
+		inMapRtx.filterMode = FilterMode.Point;
+		mapDisplay.MapDisplayImgTarget.texture = inMapRtx;
+		if (mapDisplay.MapUIMaterial != null)
+		{
+			mapDisplay.MapUIMaterial.SetTexture("_MainTex", inMapRtx);
+		}
+		mapDisplay.UpdateMapDisplayRatio(inWorldSizes.x, inWorldSizes.y);
 	}
 
 	public void GenerateWorld()

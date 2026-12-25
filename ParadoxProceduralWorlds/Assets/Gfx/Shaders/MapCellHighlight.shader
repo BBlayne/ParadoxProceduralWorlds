@@ -3,19 +3,23 @@ Shader "Unlit/MapCellHighlight"
     Properties
     {
         [PerRendererData]_MainTex ("Texture", 2D) = "white" {}
+        _OverlayTex ("Overlay Texture", 2D) = "black" {}
+        _SelectionTex ("Selection Texture", 2D) = "black" {}
+        _HasOverlay ("Has Overlay", Float) = 0
+        _HasSelection ("Has Selection", Float) = 0
         _HighlightColor ("Highlight Color", Color) = (1,0,0,1)
         _HighlightStrength ("Highlight Strength", Range(0,1)) = 0.5
     }
     SubShader
     {
-        Tags 
-		{ 
-			"Queue"="Transparent"
-			"RenderType"="Transparent"
-			"IgnoreProjector"="True"
-			"PreviewType"="Plane"
-			"CanUseSpriteAtlas"="True"
-		}
+        Tags
+        {
+            "Queue"="Transparent"
+            "RenderType"="Transparent"
+            "IgnoreProjector"="True"
+            "PreviewType"="Plane"
+            "CanUseSpriteAtlas"="True"
+        }
         Blend SrcAlpha OneMinusSrcAlpha
         Cull Off
         Lighting Off
@@ -29,18 +33,20 @@ Shader "Unlit/MapCellHighlight"
 
             #include "UnityCG.cginc"
 
-			sampler2D _MainTex;
+            sampler2D _MainTex;
             float4 _MainTex_ST;
+
+            sampler2D _OverlayTex;
+            sampler2D _SelectionTex;
+            float _HasOverlay;
+            float _HasSelection;
 
             float4 _HighlightColor;
             float _HighlightStrength;
 
-            // Max polygon vertices
             #define MAX_VERTS 32
-
             int _VertexCount;
             float4 _Polygon[MAX_VERTS];
-            // xy = uv coordinates
 
             struct appdata
             {
@@ -64,48 +70,32 @@ Shader "Unlit/MapCellHighlight"
 
             bool PointInConvexPolygon(float2 p)
             {
-                float sign = 0;
-				bool signInitialized = false;
+                if (_VertexCount < 3)
+                    return false;
 
-				// Must have at least a triangle
-				if (_VertexCount < 3)
-					return false;
+                float sign = 0;
+                bool signInitialized = false;
 
                 for (int i = 0; i < _VertexCount; i++)
                 {
                     float2 a = _Polygon[i].xy;
                     float2 b = _Polygon[(i + 1) % _VertexCount].xy;
-
                     float2 edge = b - a;
                     float2 toPoint = p - a;
-
                     float crossZ = edge.x * toPoint.y - edge.y * toPoint.x;
-					        // Ignore nearly-zero edges
-					if (abs(crossZ) < 0.0001)
-						continue;
 
-					if (!signInitialized)
-					{
-						sign = crossZ;
-						signInitialized = true;
-					}
-					else 
-					{
+                    if (abs(crossZ) < 1e-9)
+                        continue;
 
-					}
-
-                    if (i == 0)
+                    if (!signInitialized)
                     {
                         sign = crossZ;
+                        signInitialized = true;
                     }
                     else
                     {
-						bool differentSign =
-							(sign > 0 && crossZ < 0) ||
-							(sign < 0 && crossZ > 0);
-
-						if (differentSign)
-							return false;
+                        if ((sign > 0 && crossZ < 0) || (sign < 0 && crossZ > 0))
+                            return false;
                     }
                 }
 
@@ -114,16 +104,22 @@ Shader "Unlit/MapCellHighlight"
 
             fixed4 frag (v2f i) : SV_Target
             {
-                // sample the texture
                 fixed4 col = tex2D(_MainTex, i.uv);
 
-                if (PointInConvexPolygon(i.uv))
+                if (_HasOverlay > 0.5)
                 {
-                    col.rgb = lerp(
-                        col.rgb,
-                        _HighlightColor.rgb,
-                        _HighlightStrength
-                    );
+                    fixed4 ov = tex2D(_OverlayTex, i.uv);
+                    col.rgb = lerp(col.rgb, ov.rgb, ov.a);
+                }
+
+                if (_HasSelection > 0.5)
+                {
+                    fixed4 sel = tex2D(_SelectionTex, i.uv);
+                    col.rgb = lerp(col.rgb, sel.rgb, sel.a);
+                }
+                else if (PointInConvexPolygon(i.uv))
+                {
+                    col.rgb = lerp(col.rgb, _HighlightColor.rgb, _HighlightStrength);
                 }
 
                 return col;

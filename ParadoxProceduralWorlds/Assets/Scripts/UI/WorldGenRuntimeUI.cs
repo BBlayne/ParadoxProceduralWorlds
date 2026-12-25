@@ -1,0 +1,971 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using ProceduralWorldGen.DualMesh;
+using ProceduralWorldGen.Simulation;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+/// <summary>
+/// Self-contained Play-Mode HUD providing:
+/// - Left Panel: World preset dropdown (starting with EarthLike), cell count slider (10k-100k, default 50k),
+///   tectonic plates slider (12-20, default 16 for EarthLike), continents slider (default 7 with Eurasia ~50%),
+///   land ratio, seed controls, base map view selector, stackable overlay toggles (terrain relief, color-coded
+///   plate boundaries, plate direction arrows, ancient craton sutures, volcanic hotspots, wireframe), legend,
+///   and Generate / Fit Map buttons.
+/// - Right Panel: Cell Debug Inspector showing Cell ID, crust type, elevation, plate velocity &amp; boundary info,
+///   ancient orogeny, hotspot intensity, and clickable Neighbor Cell buttons.
+/// </summary>
+public class WorldGenRuntimeUI : MonoBehaviour
+{
+    private Font _font;
+    private Canvas _canvas;
+
+    // Left settings panel controls
+    private GameObject _settingsBody;
+    private Text _collapseBtnText;
+    private Dropdown _presetDropdown;
+    private Slider _cellCountSlider;
+    private Text _cellCountValueText;
+    private Slider _platesSlider;
+    private Text _platesValueText;
+    private Slider _continentsSlider;
+    private Text _continentsValueText;
+    private Slider _landRatioSlider;
+    private Text _landRatioValueText;
+    private InputField _seedInput;
+    private Dropdown _viewModeDropdown;
+    private Toggle _toggleBoundaries;
+    private Toggle _toggleArrows;
+    private Toggle _toggleAncient;
+    private Toggle _toggleHotspots;
+    private Toggle _toggleWireframe;
+    private Text _statsText;
+
+    // Right cell debug inspector controls
+    private GameObject _inspectorPanel;
+    private Text _inspectorHeader;
+    private Text _inspectorBody;
+    private Transform _neighborButtonsRoot;
+    private readonly List<GameObject> _spawnedNeighborButtons = new List<GameObject>();
+
+    private bool _suppressCallbacks;
+
+    // Theme colors
+    private static readonly Color PanelBg = new Color(0.09f, 0.11f, 0.15f, 0.92f);
+    private static readonly Color HeaderBg = new Color(0.14f, 0.18f, 0.25f, 0.98f);
+    private static readonly Color ControlBg = new Color(0.18f, 0.22f, 0.30f, 1.0f);
+    private static readonly Color AccentBtn = new Color(0.20f, 0.50f, 0.78f, 1.0f);
+    private static readonly Color SecondaryBtn = new Color(0.25f, 0.30f, 0.38f, 1.0f);
+    private static readonly Color TextLight = new Color(0.93f, 0.95f, 0.98f, 1.0f);
+    private static readonly Color TextMuted = new Color(0.70f, 0.76f, 0.84f, 1.0f);
+
+    private void OnEnable()
+    {
+        WorldEvents.OnWorldMapGenerationFinished += HandleWorldGenerated;
+        WorldEvents.OnMapCellSelected += HandleCellSelected;
+    }
+
+    private void OnDisable()
+    {
+        WorldEvents.OnWorldMapGenerationFinished -= HandleWorldGenerated;
+        WorldEvents.OnMapCellSelected -= HandleCellSelected;
+    }
+
+    private void Start()
+    {
+        // Hide the legacy empty CellDebugMenu stub in TestScene if present
+        var legacyStub = FindAnyObjectByType<CellMapDebugMenu>();
+        if (legacyStub != null)
+            legacyStub.gameObject.SetActive(false);
+
+        EnsureEventSystem();
+        _font = LoadUIFont();
+
+        BuildCanvas();
+        BuildSettingsPanel();
+        BuildCellInspectorPanel();
+
+        SyncControlsFromWorldGenerator();
+    }
+
+    private static void EnsureEventSystem()
+    {
+        if (EventSystem.current == null && FindAnyObjectByType<EventSystem>() == null)
+        {
+            var es = new GameObject("EventSystem");
+            es.AddComponent<EventSystem>();
+            es.AddComponent<UnityEngine.InputSystem.UI.InputSystemUIInputModule>();
+        }
+    }
+
+    private static Font LoadUIFont()
+    {
+        Font f = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        if (f == null)
+            f = Font.CreateDynamicFontFromOSFont("Segoe UI", 14);
+        if (f == null)
+            f = Font.CreateDynamicFontFromOSFont("Arial", 14);
+        return f;
+    }
+
+    private void BuildCanvas()
+    {
+        var canvasGo = new GameObject("WorldGenHUDCanvas");
+        canvasGo.transform.SetParent(transform, false);
+
+        _canvas = canvasGo.AddComponent<Canvas>();
+        _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        _canvas.sortingOrder = 50;
+
+        var scaler = canvasGo.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+        scaler.matchWidthOrHeight = 0.5f;
+
+        canvasGo.AddComponent<GraphicRaycaster>();
+    }
+
+    #region Left Panel: Map Settings & Overlays
+
+    private void BuildSettingsPanel()
+    {
+        GameObject panel = CreatePanel(_canvas.transform, "MapSettingsPanel", PanelBg);
+        RectTransform rt = panel.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0f, 1f);
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 1f);
+        rt.anchoredPosition = new Vector2(14f, -14f);
+        rt.sizeDelta = new Vector2(345f, 0f);
+
+        var vlg = panel.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(10, 10, 8, 10);
+        vlg.spacing = 6f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        var csf = panel.AddComponent<ContentSizeFitter>();
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        // Title bar with collapse toggle
+        GameObject header = CreateHorizontalRow(panel.transform, "Header", 30f, HeaderBg, new RectOffset(8, 6, 4, 4));
+        CreateLabel(header.transform, "World Generator", 15, FontStyle.Bold, TextLight, flexWidth: 1f);
+        Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 58f, 24f, ToggleSettingsCollapsed);
+        _collapseBtnText = collapseBtn.GetComponentInChildren<Text>();
+
+        // Collapsible body
+        _settingsBody = new GameObject("SettingsBody");
+        _settingsBody.transform.SetParent(panel.transform, false);
+        var bodyVlg = _settingsBody.AddComponent<VerticalLayoutGroup>();
+        bodyVlg.spacing = 6f;
+        bodyVlg.childControlWidth = true;
+        bodyVlg.childControlHeight = true;
+        bodyVlg.childForceExpandWidth = true;
+        bodyVlg.childForceExpandHeight = false;
+
+        // Preset dropdown
+        _presetDropdown = CreateLabeledDropdown(
+            _settingsBody.transform,
+            "Preset",
+            new[] { "EarthLike", "Pangaea", "TwinContinents", "Archipelago", "Custom" },
+            OnPresetChanged);
+
+        // Cell count slider: 10,000 - 100,000, default 50,000
+        (_cellCountSlider, _cellCountValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Cells", 10000f, 100000f, 50000f, wholeNumbers: true,
+            val =>
+            {
+                int snapped = Mathf.RoundToInt(val / 1000f) * 1000;
+                _cellCountValueText.text = $"{snapped:N0}";
+            });
+
+        // Tectonic plates slider: 12-20 default 16 for EarthLike
+        (_platesSlider, _platesValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Tectonic Plates", 12f, 20f, 16f, wholeNumbers: true,
+            val => _platesValueText.text = $"{Mathf.RoundToInt(val)}");
+
+        // Continents slider: default 7 (Eurasia ~50% + decreasing)
+        (_continentsSlider, _continentsValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Continents", 1f, 14f, 7f, wholeNumbers: true,
+            val => _continentsValueText.text = $"{Mathf.RoundToInt(val)}");
+
+        // Land ratio slider
+        (_landRatioSlider, _landRatioValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Landmass %", 10f, 70f, 30f, wholeNumbers: true,
+            val => _landRatioValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        // Seed row
+        GameObject seedRow = CreateHorizontalRow(_settingsBody.transform, "SeedRow", 26f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateLabel(seedRow.transform, "Seed", 13, FontStyle.Normal, TextMuted, preferredWidth: 60f);
+        _seedInput = CreateInputField(seedRow.transform, "Blayne");
+        CreateButton(seedRow.transform, "Rand", SecondaryBtn, 54f, 26f, () =>
+        {
+            _seedInput.text = $"World-{UnityEngine.Random.Range(1000, 99999)}";
+        });
+
+        // Action buttons
+        GameObject actionRow = CreateHorizontalRow(_settingsBody.transform, "ActionRow", 32f, Color.clear, new RectOffset(0, 0, 2, 2));
+        CreateButton(actionRow.transform, "Generate World", AccentBtn, 0f, 30f, OnGenerateClicked, flexWidth: 1f);
+        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 78f, 30f, () =>
+        {
+            var pc = FindAnyObjectByType<PlayerController>();
+            if (pc != null) pc.FitMapToView(instant: false);
+        });
+
+        // Base Map View Mode
+        CreateSectionHeader(_settingsBody.transform, "Map Layers & Overlays");
+        _viewModeDropdown = CreateLabeledDropdown(
+            _settingsBody.transform,
+            "Base Layer",
+            new[] { "Terrain Relief", "Continents", "Tectonic Plates", "Crust Type", "Ancient Orogeny", "Temperature" },
+            OnViewModeChanged);
+
+        // Stackable Overlay Toggles
+        _toggleBoundaries = CreateToggle(_settingsBody.transform, "Tectonic Plate Boundaries (Color-Coded)", true, OnOverlayToggleChanged);
+        _toggleArrows = CreateToggle(_settingsBody.transform, "Plate Direction Arrows (Euler Rotation)", true, OnOverlayToggleChanged);
+        _toggleAncient = CreateToggle(_settingsBody.transform, "Ancient Orogeny Sutures (Cratons)", true, OnOverlayToggleChanged);
+        _toggleHotspots = CreateToggle(_settingsBody.transform, "Hotspots & Volcanic Island Chains", true, OnOverlayToggleChanged);
+        _toggleWireframe = CreateToggle(_settingsBody.transform, "Voronoi Cell Wireframe", false, OnOverlayToggleChanged);
+
+        // Compact Color Legend
+        BuildLegend(_settingsBody.transform);
+
+        // Live Stats Footer
+        _statsText = CreateLabel(_settingsBody.transform, "Ready...", 11, FontStyle.Italic, TextMuted, preferredHeight: 32f);
+        _statsText.horizontalOverflow = HorizontalWrapMode.Wrap;
+    }
+
+    private void BuildLegend(Transform parent)
+    {
+        GameObject box = CreatePanel(parent, "LegendBox", new Color(0.06f, 0.08f, 0.11f, 0.85f));
+        var vlg = box.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(6, 6, 4, 4);
+        vlg.spacing = 2f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+
+        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorConvergentCollision, "Cont-Cont Collision",
+            WorldMapOverlayRenderer.ColorConvergentSubduction, "Subduction");
+        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorConvergentOceanicArc, "Oceanic Island Arc",
+            WorldMapOverlayRenderer.ColorTransform, "Transform Fault");
+        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorDivergentRidge, "Mid-Ocean Ridge",
+            WorldMapOverlayRenderer.ColorDivergentRift, "Continental Rift");
+        AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorAncientSuture, "Ancient Suture",
+            WorldMapOverlayRenderer.ColorHotspotPlume, "Hotspot Plume");
+    }
+
+    private void AddLegendRow(Transform parent, Color32 c1, string label1, Color32 c2, string label2)
+    {
+        GameObject row = CreateHorizontalRow(parent, "LegendRow", 16f, Color.clear, new RectOffset(0, 0, 0, 0));
+        AddSwatch(row.transform, c1);
+        CreateLabel(row.transform, label1, 10, FontStyle.Normal, TextMuted, flexWidth: 1f);
+        AddSwatch(row.transform, c2);
+        CreateLabel(row.transform, label2, 10, FontStyle.Normal, TextMuted, flexWidth: 1f);
+    }
+
+    private static void AddSwatch(Transform parent, Color32 color)
+    {
+        var go = new GameObject("Swatch");
+        go.transform.SetParent(parent, false);
+        var img = go.AddComponent<Image>();
+        img.color = color;
+        var le = go.AddComponent<LayoutElement>();
+        le.preferredWidth = 10f;
+        le.preferredHeight = 10f;
+        le.minWidth = 10f;
+    }
+
+    #endregion
+
+    #region Right Panel: Cell Debug Inspector
+
+    private void BuildCellInspectorPanel()
+    {
+        _inspectorPanel = CreatePanel(_canvas.transform, "CellInspectorPanel", PanelBg);
+        RectTransform rt = _inspectorPanel.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(1f, 1f);
+        rt.anchorMax = new Vector2(1f, 1f);
+        rt.pivot = new Vector2(1f, 1f);
+        rt.anchoredPosition = new Vector2(-14f, -14f);
+        rt.sizeDelta = new Vector2(315f, 0f);
+
+        var vlg = _inspectorPanel.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(10, 10, 8, 10);
+        vlg.spacing = 6f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        var csf = _inspectorPanel.AddComponent<ContentSizeFitter>();
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        GameObject header = CreateHorizontalRow(_inspectorPanel.transform, "InspectorHeader", 28f, HeaderBg, new RectOffset(8, 6, 4, 4));
+        _inspectorHeader = CreateLabel(header.transform, "Cell Inspector", 14, FontStyle.Bold, TextLight, flexWidth: 1f);
+        CreateButton(header.transform, "X", SecondaryBtn, 26f, 22f, () =>
+        {
+            WorldGenerator.WorldGeneratorInstance?.ClearSelection();
+            _inspectorPanel.SetActive(false);
+        });
+
+        _inspectorBody = CreateLabel(_inspectorPanel.transform, "Click any cell on the map to inspect it.", 12, FontStyle.Normal, TextLight);
+        _inspectorBody.horizontalOverflow = HorizontalWrapMode.Wrap;
+        _inspectorBody.verticalOverflow = VerticalWrapMode.Overflow;
+
+        CreateSectionHeader(_inspectorPanel.transform, "Neighbor Cells (Click to Jump)");
+
+        var gridObj = new GameObject("NeighborsGrid");
+        gridObj.transform.SetParent(_inspectorPanel.transform, false);
+        var grid = gridObj.AddComponent<GridLayoutGroup>();
+        grid.cellSize = new Vector2(92f, 24f);
+        grid.spacing = new Vector2(4f, 4f);
+        grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+        grid.constraintCount = 3;
+        _neighborButtonsRoot = gridObj.transform;
+
+        _inspectorPanel.SetActive(false);
+    }
+
+    private void HandleCellSelected(int cellId)
+    {
+        if (_inspectorPanel == null) return;
+
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || wg.CurrentWorld == null || wg.CurrentWorld.worldData == null ||
+            cellId < 0 || cellId >= wg.CurrentWorld.worldData.NumCells)
+        {
+            _inspectorPanel.SetActive(false);
+            return;
+        }
+
+        WorldMapData data = wg.CurrentWorld.worldData;
+        DualMesh mesh = data.Mesh;
+        Point2D pos = mesh.CellSites[cellId];
+        int plateId = data.CellPlateId[cellId];
+        int contId = data.CellContinentId[cellId];
+        TectonicPlate plate = (plateId >= 0 && plateId < data.NumPlates) ? data.Plates[plateId] : default;
+
+        // Inspect incident edges to report strongest tectonic boundary touching this cell
+        Span<int> cellEdges = stackalloc int[64];
+        int edgeCount = mesh.GetCellEdges(cellId, cellEdges);
+        int edgeLim = Math.Min(edgeCount, cellEdges.Length);
+        PlateBoundaryType strongestBoundary = PlateBoundaryType.None;
+        float strongestStress = 0f;
+        bool hasAncientSuture = false;
+
+        for (int i = 0; i < edgeLim; i++)
+        {
+            int eId = cellEdges[i];
+            if (data.EdgeIsAncientSuture[eId]) hasAncientSuture = true;
+            PlateBoundaryType bt = data.EdgePlateBoundary[eId];
+            if (bt != PlateBoundaryType.None && (strongestBoundary == PlateBoundaryType.None || Mathf.Abs(data.EdgeBoundaryStress[eId]) > Mathf.Abs(strongestStress)))
+            {
+                strongestBoundary = bt;
+                strongestStress = data.EdgeBoundaryStress[eId];
+            }
+        }
+
+        float vx = data.CellPlateVelX[cellId];
+        float vy = data.CellPlateVelY[cellId];
+        float speed = Mathf.Sqrt(vx * vx + vy * vy);
+        float headingDeg = (Mathf.Atan2(vx, vy) * Mathf.Rad2Deg + 360f) % 360f;
+        float latDeg = data.CellLatitude[cellId] * 90f;
+
+        string continentLabel = contId == WorldMapData.OceanContinentId
+            ? "Ocean"
+            : (contId == data.MajorContinentId ? $"#{contId} (Eurasia)" : $"#{contId}");
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
+        sb.AppendLine($"Surface: {(data.CellIsLand[cellId] ? "Land" : "Ocean")}  |  Crust: {data.CellCrustType[cellId]}");
+        sb.AppendLine($"Continent: {continentLabel}  |  Coast Dist: {data.CellCoastDistance[cellId]}");
+        sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00}  |  Temp: {data.CellTemperature[cellId]:F2}");
+        sb.AppendLine($"Plate: #{plateId} ({plate.DominantCrust}, {plate.ContinentalCellFraction * 100f:F0}% Cont)");
+        sb.AppendLine($"Motion: {speed:F2} u/t @ {headingDeg:F0}°  ({vx:+0.00;-0.00}, {vy:+0.00;-0.00})");
+        sb.AppendLine($"Boundary: {(strongestBoundary == PlateBoundaryType.None ? "Interior" : $"{strongestBoundary} ({strongestStress:+0.00;-0.00})")}");
+        sb.AppendLine($"Ancient Orogeny: {data.CellAncientOrogeny[cellId]:F2}{(hasAncientSuture ? " [Suture]" : "")}");
+        sb.Append($"Hotspot Activity: {data.CellHotspotIntensity[cellId]:F2}");
+
+        _inspectorHeader.text = $"Cell #{cellId}";
+        _inspectorBody.text = sb.ToString();
+
+        // Populate clickable neighbor buttons
+        for (int i = 0; i < _spawnedNeighborButtons.Count; i++)
+            Destroy(_spawnedNeighborButtons[i]);
+        _spawnedNeighborButtons.Clear();
+
+        Span<int> neighbors = stackalloc int[64];
+        int nCount = mesh.GetCellNeighbors(cellId, neighbors);
+        int limit = Math.Min(nCount, neighbors.Length);
+
+        for (int i = 0; i < limit; i++)
+        {
+            int nbId = neighbors[i];
+            string tag = data.CellIsLand[nbId] ? "L" : "W";
+            Button btn = CreateButton(_neighborButtonsRoot, $"#{nbId} ({tag})", SecondaryBtn, 92f, 24f, () =>
+            {
+                WorldGenerator.WorldGeneratorInstance?.SelectCell(nbId);
+            });
+            btn.GetComponentInChildren<Text>().fontSize = 11;
+            _spawnedNeighborButtons.Add(btn.gameObject);
+        }
+
+        _inspectorPanel.SetActive(true);
+    }
+
+    #endregion
+
+    #region Callbacks & Sync
+
+    private void ToggleSettingsCollapsed()
+    {
+        bool next = !_settingsBody.activeSelf;
+        _settingsBody.SetActive(next);
+        _collapseBtnText.text = next ? "Hide" : "Show";
+    }
+
+    private void OnPresetChanged(int index)
+    {
+        if (_suppressCallbacks) return;
+
+        WorldPreset preset = (WorldPreset)index;
+        var cfg = WorldGenerationConfig.FromPreset(preset, seed: 42, targetCells: Mathf.RoundToInt(_cellCountSlider.value));
+
+        _suppressCallbacks = true;
+        if (preset == WorldPreset.EarthLike)
+        {
+            _platesSlider.minValue = 12f;
+            _platesSlider.maxValue = 20f;
+            _platesSlider.value = 16f;
+        }
+        else
+        {
+            _platesSlider.minValue = 4f;
+            _platesSlider.maxValue = 30f;
+            _platesSlider.value = cfg.NumTectonicPlates;
+        }
+        _platesValueText.text = $"{Mathf.RoundToInt(_platesSlider.value)}";
+
+        _continentsSlider.value = cfg.NumContinents;
+        _continentsValueText.text = $"{cfg.NumContinents}";
+
+        _landRatioSlider.value = Mathf.RoundToInt(cfg.LandToWaterRatio * 100f);
+        _landRatioValueText.text = $"{Mathf.RoundToInt(_landRatioSlider.value)}%";
+        _suppressCallbacks = false;
+    }
+
+    private void OnViewModeChanged(int index)
+    {
+        if (_suppressCallbacks) return;
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+
+        wg.MapViewMode = (EMapViewMode)index;
+        wg.RefreshBaseMapView();
+    }
+
+    private void OnOverlayToggleChanged(bool _)
+    {
+        if (_suppressCallbacks) return;
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+
+        wg.OverlayOptions = new MapOverlayOptions
+        {
+            ShowPlateBoundaries = _toggleBoundaries.isOn,
+            ShowPlateArrows = _toggleArrows.isOn,
+            ShowAncientSutures = _toggleAncient.isOn,
+            ShowHotspots = _toggleHotspots.isOn,
+            ShowCellWireframe = _toggleWireframe.isOn
+        };
+        wg.RefreshOverlays();
+    }
+
+    private void OnGenerateClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+
+        WorldPreset preset = (WorldPreset)_presetDropdown.value;
+        int targetCells = Mathf.Clamp(Mathf.RoundToInt(_cellCountSlider.value / 1000f) * 1000, 10000, 100000);
+        int plates = Mathf.RoundToInt(_platesSlider.value);
+        int continents = Mathf.RoundToInt(_continentsSlider.value);
+        float landRatio = _landRatioSlider.value / 100f;
+        string seedStr = string.IsNullOrWhiteSpace(_seedInput.text) ? "Blayne" : _seedInput.text.Trim();
+        int seed = seedStr.GetHashCode();
+
+        int width = wg.worldSettings._worldWidth >= 256 ? wg.worldSettings._worldWidth : 2048;
+        int height = wg.worldSettings._worldHeight >= 256 ? wg.worldSettings._worldHeight : 1024;
+
+        var config = WorldGenerationConfig.FromPreset(preset, seed: seed, targetCells: targetCells, width: width, height: height);
+        config.NumTectonicPlates = plates;
+        config.NumContinents = continents;
+        config.LandToWaterRatio = landRatio;
+        config.CylindricalWrapX = wg.CylindricalWrapX;
+        config.LloydRelaxationIterations = wg.LloydRelaxationIterations;
+        config.SiteLayout = wg.SiteLayout;
+
+        wg.SeedString = seedStr;
+        wg.Preset = preset;
+        wg.TargetNumberOfCells = targetCells;
+        wg.NumberOfTectonicPlates = plates;
+        wg.NumberOfContinents = continents;
+        wg.WorldLandmassPercentage = landRatio;
+        wg.MapViewMode = (EMapViewMode)_viewModeDropdown.value;
+        wg.OverlayOptions = new MapOverlayOptions
+        {
+            ShowPlateBoundaries = _toggleBoundaries.isOn,
+            ShowPlateArrows = _toggleArrows.isOn,
+            ShowAncientSutures = _toggleAncient.isOn,
+            ShowHotspots = _toggleHotspots.isOn,
+            ShowCellWireframe = _toggleWireframe.isOn
+        };
+
+        wg.GenerateWorldWithConfig(config);
+    }
+
+    private void HandleWorldGenerated()
+    {
+        SyncControlsFromWorldGenerator();
+    }
+
+    private void SyncControlsFromWorldGenerator()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || _statsText == null) return;
+
+        _suppressCallbacks = true;
+        _presetDropdown.value = (int)wg.Preset;
+        _presetDropdown.RefreshShownValue();
+        _cellCountSlider.value = Mathf.Clamp(wg.TargetNumberOfCells, 10000, 100000);
+        _cellCountValueText.text = $"{Mathf.RoundToInt(_cellCountSlider.value):N0}";
+
+        if (wg.Preset == WorldPreset.EarthLike)
+        {
+            _platesSlider.minValue = 12f;
+            _platesSlider.maxValue = 20f;
+        }
+        else
+        {
+            _platesSlider.minValue = 4f;
+            _platesSlider.maxValue = 30f;
+        }
+        _platesSlider.value = Mathf.Clamp(wg.NumberOfTectonicPlates, _platesSlider.minValue, _platesSlider.maxValue);
+        _platesValueText.text = $"{Mathf.RoundToInt(_platesSlider.value)}";
+
+        _continentsSlider.value = Mathf.Clamp(wg.NumberOfContinents, 1, 14);
+        _continentsValueText.text = $"{Mathf.RoundToInt(_continentsSlider.value)}";
+
+        _landRatioSlider.value = Mathf.Clamp(Mathf.RoundToInt(wg.WorldLandmassPercentage * 100f), 10, 70);
+        _landRatioValueText.text = $"{Mathf.RoundToInt(_landRatioSlider.value)}%";
+
+        if (!string.IsNullOrEmpty(wg.SeedString))
+            _seedInput.text = wg.SeedString;
+
+        _viewModeDropdown.value = (int)wg.MapViewMode;
+        _viewModeDropdown.RefreshShownValue();
+        _toggleBoundaries.isOn = wg.OverlayOptions.ShowPlateBoundaries;
+        _toggleArrows.isOn = wg.OverlayOptions.ShowPlateArrows;
+        _toggleAncient.isOn = wg.OverlayOptions.ShowAncientSutures;
+        _toggleHotspots.isOn = wg.OverlayOptions.ShowHotspots;
+        _toggleWireframe.isOn = wg.OverlayOptions.ShowCellWireframe;
+        _suppressCallbacks = false;
+
+        WorldMapData data = wg.CurrentWorld?.worldData;
+        if (data != null)
+        {
+            _statsText.text =
+                $"{data.NumCells:N0} cells | {wg.LastGenerationMs} ms | Land {data.ComputeActualLandFraction() * 100f:F1}%\n" +
+                $"Plates: {data.NumPlates} | Continents: {data.NumContinents} (Eurasia #{data.MajorContinentId}) | Hotspots: {data.NumHotspots}";
+        }
+    }
+
+    #endregion
+
+    #region Minimal Procedural uGUI Factories
+
+    private static GameObject CreatePanel(Transform parent, string name, Color bgColor)
+    {
+        var go = new GameObject(name);
+        go.transform.SetParent(parent, false);
+        var img = go.AddComponent<Image>();
+        img.color = bgColor;
+        return go;
+    }
+
+    private static GameObject CreateHorizontalRow(Transform parent, string name, float height, Color bgColor, RectOffset pad)
+    {
+        var go = new GameObject(name);
+        go.transform.SetParent(parent, false);
+        if (bgColor.a > 0f)
+        {
+            var img = go.AddComponent<Image>();
+            img.color = bgColor;
+        }
+        var hlg = go.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = pad;
+        hlg.spacing = 6f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = false;
+
+        var le = go.AddComponent<LayoutElement>();
+        le.preferredHeight = height;
+        le.minHeight = height;
+        return go;
+    }
+
+    private Text CreateLabel(
+        Transform parent,
+        string content,
+        int fontSize,
+        FontStyle style,
+        Color color,
+        float preferredWidth = -1f,
+        float preferredHeight = -1f,
+        float flexWidth = -1f)
+    {
+        var go = new GameObject("Label");
+        go.transform.SetParent(parent, false);
+        var text = go.AddComponent<Text>();
+        text.font = _font;
+        text.fontSize = fontSize;
+        text.fontStyle = style;
+        text.color = color;
+        text.text = content;
+        text.alignment = TextAnchor.MiddleLeft;
+        text.raycastTarget = false;
+
+        var le = go.AddComponent<LayoutElement>();
+        if (preferredWidth >= 0f) le.preferredWidth = preferredWidth;
+        if (preferredHeight >= 0f) le.preferredHeight = preferredHeight;
+        if (flexWidth >= 0f) le.flexibleWidth = flexWidth;
+        return text;
+    }
+
+    private void CreateSectionHeader(Transform parent, string title)
+    {
+        GameObject row = CreateHorizontalRow(parent, "SectionHeader", 22f, new Color(0.14f, 0.19f, 0.27f, 0.9f), new RectOffset(6, 6, 2, 2));
+        CreateLabel(row.transform, title, 12, FontStyle.Bold, TextLight, flexWidth: 1f);
+    }
+
+    private Button CreateButton(Transform parent, string label, Color bg, float width, float height, Action onClick, float flexWidth = -1f)
+    {
+        var go = new GameObject("Btn_" + label);
+        go.transform.SetParent(parent, false);
+        var img = go.AddComponent<Image>();
+        img.color = bg;
+
+        var btn = go.AddComponent<Button>();
+        btn.targetGraphic = img;
+        btn.onClick.AddListener(() => onClick?.Invoke());
+
+        var le = go.AddComponent<LayoutElement>();
+        if (width > 0f) { le.preferredWidth = width; le.minWidth = width; }
+        le.preferredHeight = height;
+        le.minHeight = height;
+        if (flexWidth >= 0f) le.flexibleWidth = flexWidth;
+
+        var txtGo = new GameObject("Text");
+        txtGo.transform.SetParent(go.transform, false);
+        var txt = txtGo.AddComponent<Text>();
+        txt.font = _font;
+        txt.fontSize = 12;
+        txt.fontStyle = FontStyle.Bold;
+        txt.color = TextLight;
+        txt.alignment = TextAnchor.MiddleCenter;
+        txt.text = label;
+        txt.raycastTarget = false;
+
+        var trt = txtGo.GetComponent<RectTransform>();
+        trt.anchorMin = Vector2.zero;
+        trt.anchorMax = Vector2.one;
+        trt.offsetMin = Vector2.zero;
+        trt.offsetMax = Vector2.zero;
+
+        return btn;
+    }
+
+    private (Slider, Text) CreateLabeledSlider(
+        Transform parent,
+        string label,
+        float min,
+        float max,
+        float initial,
+        bool wholeNumbers,
+        Action<float> onValueChanged)
+    {
+        var container = new GameObject("Slider_" + label);
+        container.transform.SetParent(parent, false);
+        var vlg = container.AddComponent<VerticalLayoutGroup>();
+        vlg.spacing = 2f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+
+        GameObject topRow = CreateHorizontalRow(container.transform, "TopRow", 18f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateLabel(topRow.transform, label, 12, FontStyle.Normal, TextMuted, flexWidth: 1f);
+        Text valText = CreateLabel(topRow.transform, initial.ToString("N0"), 12, FontStyle.Bold, TextLight, preferredWidth: 72f);
+        valText.alignment = TextAnchor.MiddleRight;
+
+        var sliderGo = new GameObject("SliderControl");
+        sliderGo.transform.SetParent(container.transform, false);
+        var le = sliderGo.AddComponent<LayoutElement>();
+        le.preferredHeight = 18f;
+        le.minHeight = 18f;
+
+        var bgGo = new GameObject("Background");
+        bgGo.transform.SetParent(sliderGo.transform, false);
+        var bgImg = bgGo.AddComponent<Image>();
+        bgImg.color = ControlBg;
+        var bgRt = bgGo.GetComponent<RectTransform>();
+        bgRt.anchorMin = new Vector2(0f, 0.25f);
+        bgRt.anchorMax = new Vector2(1f, 0.75f);
+        bgRt.offsetMin = Vector2.zero;
+        bgRt.offsetMax = Vector2.zero;
+
+        var fillArea = new GameObject("Fill Area");
+        fillArea.transform.SetParent(sliderGo.transform, false);
+        var faRt = fillArea.AddComponent<RectTransform>();
+        faRt.anchorMin = new Vector2(0f, 0.25f);
+        faRt.anchorMax = new Vector2(1f, 0.75f);
+        faRt.offsetMin = new Vector2(4f, 0f);
+        faRt.offsetMax = new Vector2(-4f, 0f);
+
+        var fillGo = new GameObject("Fill");
+        fillGo.transform.SetParent(fillArea.transform, false);
+        var fillImg = fillGo.AddComponent<Image>();
+        fillImg.color = AccentBtn;
+        var fillRt = fillGo.GetComponent<RectTransform>();
+        fillRt.anchorMin = Vector2.zero;
+        fillRt.anchorMax = Vector2.one;
+        fillRt.offsetMin = Vector2.zero;
+        fillRt.offsetMax = Vector2.zero;
+
+        var handleArea = new GameObject("Handle Slide Area");
+        handleArea.transform.SetParent(sliderGo.transform, false);
+        var haRt = handleArea.AddComponent<RectTransform>();
+        haRt.anchorMin = Vector2.zero;
+        haRt.anchorMax = Vector2.one;
+        haRt.offsetMin = new Vector2(6f, 0f);
+        haRt.offsetMax = new Vector2(-6f, 0f);
+
+        var handleGo = new GameObject("Handle");
+        handleGo.transform.SetParent(handleArea.transform, false);
+        var handleImg = handleGo.AddComponent<Image>();
+        handleImg.color = TextLight;
+        var handleRt = handleGo.GetComponent<RectTransform>();
+        handleRt.sizeDelta = new Vector2(12f, 16f);
+
+        var slider = sliderGo.AddComponent<Slider>();
+        slider.fillRect = fillRt;
+        slider.handleRect = handleRt;
+        slider.targetGraphic = handleImg;
+        slider.direction = Slider.Direction.LeftToRight;
+        slider.minValue = min;
+        slider.maxValue = max;
+        slider.wholeNumbers = wholeNumbers;
+        slider.value = initial;
+        slider.onValueChanged.AddListener(v => onValueChanged?.Invoke(v));
+
+        return (slider, valText);
+    }
+
+    private Dropdown CreateLabeledDropdown(Transform parent, string label, string[] options, Action<int> onChanged)
+    {
+        GameObject row = CreateHorizontalRow(parent, "Dropdown_" + label, 26f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateLabel(row.transform, label, 12, FontStyle.Normal, TextMuted, preferredWidth: 85f);
+
+        var ddGo = new GameObject("Dropdown");
+        ddGo.transform.SetParent(row.transform, false);
+        var ddImg = ddGo.AddComponent<Image>();
+        ddImg.color = ControlBg;
+        var le = ddGo.AddComponent<LayoutElement>();
+        le.flexibleWidth = 1f;
+        le.preferredHeight = 26f;
+
+        var dd = ddGo.AddComponent<Dropdown>();
+        dd.targetGraphic = ddImg;
+
+        var captionGo = new GameObject("Label");
+        captionGo.transform.SetParent(ddGo.transform, false);
+        var captionTxt = captionGo.AddComponent<Text>();
+        captionTxt.font = _font;
+        captionTxt.fontSize = 12;
+        captionTxt.color = TextLight;
+        captionTxt.alignment = TextAnchor.MiddleLeft;
+        var crt = captionGo.GetComponent<RectTransform>();
+        crt.anchorMin = Vector2.zero;
+        crt.anchorMax = Vector2.one;
+        crt.offsetMin = new Vector2(8f, 0f);
+        crt.offsetMax = new Vector2(-22f, 0f);
+        dd.captionText = captionTxt;
+
+        // Dropdown arrow glyph
+        var arrowGo = new GameObject("Arrow");
+        arrowGo.transform.SetParent(ddGo.transform, false);
+        var arrowTxt = arrowGo.AddComponent<Text>();
+        arrowTxt.font = _font;
+        arrowTxt.fontSize = 11;
+        arrowTxt.color = TextMuted;
+        arrowTxt.text = "v";
+        arrowTxt.alignment = TextAnchor.MiddleCenter;
+        var art = arrowGo.GetComponent<RectTransform>();
+        art.anchorMin = new Vector2(1f, 0f);
+        art.anchorMax = new Vector2(1f, 1f);
+        art.sizeDelta = new Vector2(20f, 0f);
+        art.anchoredPosition = new Vector2(-10f, 0f);
+
+        // Template list
+        var templateGo = new GameObject("Template");
+        templateGo.transform.SetParent(ddGo.transform, false);
+        var tImg = templateGo.AddComponent<Image>();
+        tImg.color = new Color(0.12f, 0.15f, 0.21f, 0.98f);
+        var trt = templateGo.GetComponent<RectTransform>();
+        trt.anchorMin = new Vector2(0f, 0f);
+        trt.anchorMax = new Vector2(1f, 0f);
+        trt.pivot = new Vector2(0.5f, 1f);
+        trt.sizeDelta = new Vector2(0f, 160f);
+
+        var scrollRect = templateGo.AddComponent<ScrollRect>();
+        scrollRect.horizontal = false;
+
+        var viewportGo = new GameObject("Viewport");
+        viewportGo.transform.SetParent(templateGo.transform, false);
+        viewportGo.AddComponent<Image>().color = Color.white;
+        viewportGo.AddComponent<Mask>().showMaskGraphic = false;
+        var vrt = viewportGo.GetComponent<RectTransform>();
+        vrt.anchorMin = Vector2.zero;
+        vrt.anchorMax = Vector2.one;
+        vrt.offsetMin = Vector2.zero;
+        vrt.offsetMax = Vector2.zero;
+
+        var contentGo = new GameObject("Content");
+        contentGo.transform.SetParent(viewportGo.transform, false);
+        var contRt = contentGo.AddComponent<RectTransform>();
+        contRt.anchorMin = new Vector2(0f, 1f);
+        contRt.anchorMax = new Vector2(1f, 1f);
+        contRt.pivot = new Vector2(0.5f, 1f);
+        contRt.sizeDelta = new Vector2(0f, 26f);
+
+        scrollRect.viewport = vrt;
+        scrollRect.content = contRt;
+
+        var itemGo = new GameObject("Item");
+        itemGo.transform.SetParent(contentGo.transform, false);
+        var itemToggle = itemGo.AddComponent<Toggle>();
+        var irt = itemGo.GetComponent<RectTransform>();
+        irt.anchorMin = new Vector2(0f, 0.5f);
+        irt.anchorMax = new Vector2(1f, 0.5f);
+        irt.sizeDelta = new Vector2(0f, 24f);
+
+        var itemBgGo = new GameObject("Item Background");
+        itemBgGo.transform.SetParent(itemGo.transform, false);
+        var itemBgImg = itemBgGo.AddComponent<Image>();
+        itemBgImg.color = new Color(0.18f, 0.24f, 0.34f, 1f);
+        var ibRt = itemBgGo.GetComponent<RectTransform>();
+        ibRt.anchorMin = Vector2.zero;
+        ibRt.anchorMax = Vector2.one;
+        ibRt.offsetMin = Vector2.zero;
+        ibRt.offsetMax = Vector2.zero;
+
+        var itemLabelGo = new GameObject("Item Label");
+        itemLabelGo.transform.SetParent(itemGo.transform, false);
+        var itemLabel = itemLabelGo.AddComponent<Text>();
+        itemLabel.font = _font;
+        itemLabel.fontSize = 12;
+        itemLabel.color = TextLight;
+        itemLabel.alignment = TextAnchor.MiddleLeft;
+        var ilRt = itemLabelGo.GetComponent<RectTransform>();
+        ilRt.anchorMin = Vector2.zero;
+        ilRt.anchorMax = Vector2.one;
+        ilRt.offsetMin = new Vector2(8f, 0f);
+        ilRt.offsetMax = new Vector2(-4f, 0f);
+
+        itemToggle.targetGraphic = itemBgImg;
+        dd.template = trt;
+        dd.itemText = itemLabel;
+        templateGo.SetActive(false);
+
+        var optList = new List<Dropdown.OptionData>(options.Length);
+        for (int i = 0; i < options.Length; i++)
+            optList.Add(new Dropdown.OptionData(options[i]));
+        dd.AddOptions(optList);
+        dd.RefreshShownValue();
+        dd.onValueChanged.AddListener(v => onChanged?.Invoke(v));
+
+        return dd;
+    }
+
+    private Toggle CreateToggle(Transform parent, string label, bool initial, Action<bool> onChanged)
+    {
+        GameObject row = CreateHorizontalRow(parent, "Toggle_" + label, 22f, Color.clear, new RectOffset(0, 0, 0, 0));
+
+        var boxGo = new GameObject("Box");
+        boxGo.transform.SetParent(row.transform, false);
+        var boxImg = boxGo.AddComponent<Image>();
+        boxImg.color = ControlBg;
+        var boxLe = boxGo.AddComponent<LayoutElement>();
+        boxLe.preferredWidth = 18f;
+        boxLe.preferredHeight = 18f;
+        boxLe.minWidth = 18f;
+
+        var checkGo = new GameObject("Checkmark");
+        checkGo.transform.SetParent(boxGo.transform, false);
+        var checkImg = checkGo.AddComponent<Image>();
+        checkImg.color = AccentBtn;
+        var crt = checkGo.GetComponent<RectTransform>();
+        crt.anchorMin = new Vector2(0.18f, 0.18f);
+        crt.anchorMax = new Vector2(0.82f, 0.82f);
+        crt.offsetMin = Vector2.zero;
+        crt.offsetMax = Vector2.zero;
+
+        CreateLabel(row.transform, label, 12, FontStyle.Normal, TextLight, flexWidth: 1f);
+
+        var toggle = row.AddComponent<Toggle>();
+        toggle.targetGraphic = boxImg;
+        toggle.graphic = checkImg;
+        toggle.isOn = initial;
+        toggle.onValueChanged.AddListener(v => onChanged?.Invoke(v));
+
+        return toggle;
+    }
+
+    private InputField CreateInputField(Transform parent, string initialText)
+    {
+        var go = new GameObject("SeedInput");
+        go.transform.SetParent(parent, false);
+        var img = go.AddComponent<Image>();
+        img.color = ControlBg;
+        var le = go.AddComponent<LayoutElement>();
+        le.flexibleWidth = 1f;
+        le.preferredHeight = 26f;
+
+        var txtGo = new GameObject("Text");
+        txtGo.transform.SetParent(go.transform, false);
+        var txt = txtGo.AddComponent<Text>();
+        txt.font = _font;
+        txt.fontSize = 12;
+        txt.color = TextLight;
+        txt.alignment = TextAnchor.MiddleLeft;
+        txt.supportRichText = false;
+        var trt = txtGo.GetComponent<RectTransform>();
+        trt.anchorMin = Vector2.zero;
+        trt.anchorMax = Vector2.one;
+        trt.offsetMin = new Vector2(6f, 0f);
+        trt.offsetMax = new Vector2(-6f, 0f);
+
+        var input = go.AddComponent<InputField>();
+        input.textComponent = txt;
+        input.text = initialText;
+        return input;
+    }
+
+    #endregion
+}

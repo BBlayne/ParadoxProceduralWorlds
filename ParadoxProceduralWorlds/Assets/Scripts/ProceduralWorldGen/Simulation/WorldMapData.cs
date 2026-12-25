@@ -3,24 +3,67 @@ using ProceduralWorldGen.DualMesh;
 
 namespace ProceduralWorldGen.Simulation
 {
+    public enum CrustType : byte
+    {
+        Oceanic = 0,
+        Continental = 1
+    }
+
     public enum PlateBoundaryType : byte
     {
         None = 0,
-        Convergent = 1,
-        Divergent = 2,
-        Transform = 3
+        /// <summary>Continental-continental collision (Himalayas / Alps): towering inland orogeny.</summary>
+        ConvergentCollision = 1,
+        /// <summary>Oceanic-continental subduction (Andes / Cascades): trench + volcanic cordillera.</summary>
+        ConvergentSubduction = 2,
+        /// <summary>Oceanic-oceanic subduction (Japan / Marianas): deep trench + volcanic island arc.</summary>
+        ConvergentOceanicArc = 3,
+        /// <summary>Oceanic divergent spreading center (Mid-Atlantic Ridge).</summary>
+        DivergentRidge = 4,
+        /// <summary>Continental divergent rift zone (East African Rift).</summary>
+        DivergentRift = 5,
+        /// <summary>Strike-slip / transform fault (San Andreas).</summary>
+        Transform = 6
     }
 
     public struct TectonicPlate
     {
         public int Id;
-        public bool IsContinental;
+        /// <summary>Predominant crust character of the plate (individual cells can still be either oceanic or continental).</summary>
+        public CrustType DominantCrust;
+        public bool IsContinental => DominantCrust == CrustType.Continental;
         public int SeedCell;
         public int CellCount;
+        public float ContinentalCellFraction;
+
+        // Spherical Euler pole unit axis + angular speed (rad/unit-time) driving globe-consistent plate rotation
+        public double EulerPoleX;
+        public double EulerPoleY;
+        public double EulerPoleZ;
+        public double AngularVelocity;
+
+        // Representative average tangent velocity at the plate's seed cell (for summaries/UI)
         public double DriftX;
         public double DriftY;
         public float Speed;
         public float BaseElevation;
+    }
+
+    /// <summary>
+    /// Stationary mantle plume hotspot and the trailing chain of volcanic islands / seamounts
+    /// carved as the overriding plate moves over the plume.
+    /// </summary>
+    public struct HotspotTrack
+    {
+        public int Id;
+        public int PlumeCell;
+        public Point2D PlumePosition;
+        public int PlateId;
+        public bool IsOceanic;
+        /// <summary>Ordered cell IDs along the volcanic chain starting from the active plume head (index 0).</summary>
+        public int[] TrackCells;
+        /// <summary>Ordered world positions along the volcanic chain (index 0 = youngest/active plume).</summary>
+        public Point2D[] TrackPositions;
     }
 
     /// <summary>
@@ -36,16 +79,24 @@ namespace ProceduralWorldGen.Simulation
         public DualMesh.DualMesh Mesh { get; }
         public WorldGenerationConfig Config { get; }
 
-        // Per-plate metadata
+        // Per-plate and global metadata
         public TectonicPlate[] Plates { get; internal set; }
+        public HotspotTrack[] Hotspots { get; internal set; }
         public int NumContinents { get; internal set; }
+        /// <summary>Continent ID chosen as the major "Eurasia" landmass when using Eurasia/Megacontinent modes (0 if none).</summary>
+        public int MajorContinentId { get; internal set; }
 
         // Per-cell layers (length = Mesh.NumCells)
         public int[] CellPlateId { get; }
+        public CrustType[] CellCrustType { get; }
+        public float[] CellPlateVelX { get; }
+        public float[] CellPlateVelY { get; }
         public int[] CellContinentId { get; }
         public bool[] CellIsLand { get; }
         public int[] CellCoastDistance { get; }
         public float[] CellElevation { get; }
+        public float[] CellAncientOrogeny { get; }
+        public float[] CellHotspotIntensity { get; }
         public float[] CellLatitude { get; }
         public float[] CellTemperature { get; }
         public float[] CellMoisture { get; }
@@ -54,6 +105,7 @@ namespace ProceduralWorldGen.Simulation
         // Per-edge layers (length = Mesh.NumEdges)
         public PlateBoundaryType[] EdgePlateBoundary { get; }
         public float[] EdgeBoundaryStress { get; }
+        public bool[] EdgeIsAncientSuture { get; }
         public bool[] EdgeIsCoastline { get; }
         public float[] EdgeRiverFlux { get; }
 
@@ -64,6 +116,7 @@ namespace ProceduralWorldGen.Simulation
         public int NumEdges => Mesh.NumEdges;
         public int NumTriangles => Mesh.NumTriangles;
         public int NumPlates => Plates != null ? Plates.Length : 0;
+        public int NumHotspots => Hotspots != null ? Hotspots.Length : 0;
 
         public WorldMapData(DualMesh.DualMesh mesh, WorldGenerationConfig config)
         {
@@ -74,11 +127,19 @@ namespace ProceduralWorldGen.Simulation
             int numEdges = mesh.NumEdges;
             int numTris = mesh.NumTriangles;
 
+            Plates = Array.Empty<TectonicPlate>();
+            Hotspots = Array.Empty<HotspotTrack>();
+
             CellPlateId = new int[numCells];
+            CellCrustType = new CrustType[numCells];
+            CellPlateVelX = new float[numCells];
+            CellPlateVelY = new float[numCells];
             CellContinentId = new int[numCells];
             CellIsLand = new bool[numCells];
             CellCoastDistance = new int[numCells];
             CellElevation = new float[numCells];
+            CellAncientOrogeny = new float[numCells];
+            CellHotspotIntensity = new float[numCells];
             CellLatitude = new float[numCells];
             CellTemperature = new float[numCells];
             CellMoisture = new float[numCells];
@@ -86,6 +147,7 @@ namespace ProceduralWorldGen.Simulation
 
             EdgePlateBoundary = new PlateBoundaryType[numEdges];
             EdgeBoundaryStress = new float[numEdges];
+            EdgeIsAncientSuture = new bool[numEdges];
             EdgeIsCoastline = new bool[numEdges];
             EdgeRiverFlux = new float[numEdges];
 
@@ -95,8 +157,18 @@ namespace ProceduralWorldGen.Simulation
             {
                 CellPlateId[i] = -1;
                 CellContinentId[i] = OceanContinentId;
+                CellCrustType[i] = CrustType.Oceanic;
             }
         }
+
+        public static bool IsConvergent(PlateBoundaryType type) =>
+            type == PlateBoundaryType.ConvergentCollision ||
+            type == PlateBoundaryType.ConvergentSubduction ||
+            type == PlateBoundaryType.ConvergentOceanicArc;
+
+        public static bool IsDivergent(PlateBoundaryType type) =>
+            type == PlateBoundaryType.DivergentRidge ||
+            type == PlateBoundaryType.DivergentRift;
 
         public float ComputeActualLandFraction()
         {
