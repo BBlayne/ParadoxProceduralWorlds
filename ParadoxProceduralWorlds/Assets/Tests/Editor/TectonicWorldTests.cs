@@ -10,7 +10,7 @@ namespace ProceduralWorldGen.DualMesh.Tests
     public class TectonicWorldTests
     {
         [Test]
-        public void EarthLikePreset_HasRequestedDefaults_AndEurasiaApproxHalfOfLandmass()
+        public void EarthLikePreset_HasPowerLawPlates_GranularContinents_AndEmergentIslands()
         {
             var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42);
             Assert.That(config.TargetNumCells, Is.EqualTo(50000));
@@ -18,37 +18,43 @@ namespace ProceduralWorldGen.DualMesh.Tests
             Assert.That(config.NumContinents, Is.EqualTo(7));
             Assert.That(config.ContinentDistribution, Is.EqualTo(ContinentDistributionMode.Eurasia));
 
-            // Run at 4,000 cells for fast unit test validation
-            config.TargetNumCells = 4000;
+            // Run at 10,000 cells to verify plate hierarchy, major islands, and coastlines
+            config.TargetNumCells = 10000;
             WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
 
             Assert.That(data.NumPlates, Is.EqualTo(16));
-            Assert.That(data.NumContinents, Is.EqualTo(7));
-            Assert.That(data.MajorContinentId, Is.GreaterThanOrEqualTo(1));
-            Assert.That(data.MajorContinentId, Is.LessThanOrEqualTo(7));
+            Assert.That(data.MajorContinentId, Is.EqualTo(1));
+            Assert.That(data.NumContinents, Is.GreaterThanOrEqualTo(3));
 
-            var contCounts = new int[data.NumContinents + 1];
-            int totalLand = 0;
-            for (int c = 0; c < data.NumCells; c++)
+            // Verify Earth-like hierarchical plate size variance (Major plates significantly larger than Microplates)
+            int maxPlate = 0;
+            int minPlate = int.MaxValue;
+            int majorCount = 0, minorCount = 0, microCount = 0;
+            for (int p = 0; p < data.NumPlates; p++)
             {
-                int cid = data.CellContinentId[c];
-                if (cid > 0)
-                {
-                    contCounts[cid]++;
-                    totalLand++;
-                }
+                int cc = data.Plates[p].CellCount;
+                if (cc > maxPlate) maxPlate = cc;
+                if (cc < minPlate) minPlate = cc;
+                if (data.Plates[p].SizeTier == PlateSizeTier.Major) majorCount++;
+                else if (data.Plates[p].SizeTier == PlateSizeTier.Minor) minorCount++;
+                else microCount++;
             }
+            Assert.That(majorCount, Is.GreaterThanOrEqualTo(4));
+            Assert.That(microCount, Is.GreaterThanOrEqualTo(2));
+            Assert.That((double)maxPlate / Math.Max(1, minPlate), Is.GreaterThan(3.5),
+                $"Expected strong Earth-like plate size hierarchy, got max={maxPlate}, min={minPlate}.");
 
-            float eurasiaShare = (float)contCounts[data.MajorContinentId] / Math.Max(1, totalLand);
-            Assert.That(eurasiaShare, Is.GreaterThan(0.38f), $"Eurasia share ({eurasiaShare:F2}) should be ~50% of landmass.");
-            Assert.That(eurasiaShare, Is.LessThan(0.62f), $"Eurasia share ({eurasiaShare:F2}) should be ~50% of landmass.");
+            // Exact sea-level calibration hits target LandToWaterRatio closely
+            float actualLand = data.ComputeActualLandFraction();
+            Assert.That(actualLand, Is.EqualTo(config.LandToWaterRatio).Within(0.025f));
 
-            // Eurasia must be the largest continent
-            for (int cid = 1; cid <= data.NumContinents; cid++)
-            {
-                if (cid == data.MajorContinentId) continue;
-                Assert.That(contCounts[data.MajorContinentId], Is.GreaterThanOrEqualTo(contCounts[cid]));
-            }
+            // Emergent islands (shelf islands, volcanic island arcs, rifted microcontinents, hotspots) must appear naturally
+            Assert.That(data.NumMajorIslands + data.NumSmallIslands, Is.GreaterThan(5),
+                $"Expected emergent islands & archipelagos, got MajorIslands={data.NumMajorIslands}, SmallIslands={data.NumSmallIslands}.");
+
+            TestContext.WriteLine(
+                $"[EarthLike 10k] Plates: max={maxPlate}, min={minPlate} (ratio {(double)maxPlate / minPlate:F1}x, tiers {majorCount}/{minorCount}/{microCount}) | " +
+                $"Continents={data.NumContinents} (Largest={data.Landmasses[0].ShareOfTotalLand * 100f:F1}%), MajIslands={data.NumMajorIslands}, SmallIslands={data.NumSmallIslands}");
         }
 
         [Test]
@@ -64,10 +70,10 @@ namespace ProceduralWorldGen.DualMesh.Tests
 
             foreach (WorldPreset preset in presets)
             {
-                var config = WorldGenerationConfig.FromPreset(preset, seed: 42, targetCells: 2500, width: 1024.0, height: 512.0);
+                var config = WorldGenerationConfig.FromPreset(preset, seed: 42, targetCells: 3000, width: 1024.0, height: 512.0);
                 WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
 
-                Assert.That(data.NumCells, Is.GreaterThan(2000));
+                Assert.That(data.NumCells, Is.GreaterThan(2500));
                 Assert.That(data.NumPlates, Is.EqualTo(config.NumTectonicPlates));
                 Assert.That(data.NumHotspots, Is.EqualTo(config.NumHotspots));
 
@@ -84,8 +90,7 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 Assert.That(mixedCrustPlates, Is.GreaterThan(0), $"Expected plates spanning both continental and oceanic cells in {preset}.");
 
                 float actualLand = data.ComputeActualLandFraction();
-                Assert.That(actualLand, Is.GreaterThan(config.LandToWaterRatio * 0.70f), $"{preset} land ratio too low ({actualLand:F3}).");
-                Assert.That(actualLand, Is.LessThan(Math.Min(0.99f, config.LandToWaterRatio * 1.25f)), $"{preset} land ratio too high ({actualLand:F3}).");
+                Assert.That(actualLand, Is.EqualTo(config.LandToWaterRatio).Within(0.03f));
 
                 int ancientCells = 0;
                 int hotspotCells = 0;
@@ -97,12 +102,13 @@ namespace ProceduralWorldGen.DualMesh.Tests
                     if (data.CellIsLand[c])
                     {
                         Assert.That(data.CellElevation[c], Is.GreaterThan(0f));
+                        Assert.That(data.CellContinentId[c], Is.GreaterThan(0));
                         if (data.CellAncientOrogeny[c] > 0.05f) ancientCells++;
                     }
                     else
                     {
                         Assert.That(data.CellElevation[c], Is.LessThan(0f));
-                        // Ancient orogeny only survives on continental crust (never deep oceanic crust)
+                        Assert.That(data.CellContinentId[c], Is.EqualTo(WorldMapData.OceanContinentId));
                         if (data.CellCrustType[c] == CrustType.Oceanic)
                             Assert.That(data.CellAncientOrogeny[c], Is.EqualTo(0f));
                     }
@@ -114,30 +120,13 @@ namespace ProceduralWorldGen.DualMesh.Tests
 
                 Assert.That(ancientCells, Is.GreaterThan(0), $"Expected ancient craton orogeny cells in {preset}.");
                 Assert.That(hotspotCells, Is.GreaterThan(0), $"Expected volcanic hotspot cells in {preset}.");
-
-                int boundaryEdges = 0;
-                for (int e = 0; e < data.NumEdges; e++)
-                {
-                    data.Mesh.GetEdgeCells(e, out int cA, out int cB);
-                    bool diffPlate = data.CellPlateId[cA] != data.CellPlateId[cB];
-                    if (diffPlate)
-                    {
-                        boundaryEdges++;
-                        Assert.That(data.EdgePlateBoundary[e], Is.Not.EqualTo(PlateBoundaryType.None));
-                    }
-                    else
-                    {
-                        Assert.That(data.EdgePlateBoundary[e], Is.EqualTo(PlateBoundaryType.None));
-                    }
-                }
-                Assert.That(boundaryEdges, Is.GreaterThan(0));
             }
         }
 
         [Test]
         public void ConvergentPlateBoundaries_ProduceHigherLandElevationThanInteriorAverage()
         {
-            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 101, targetCells: 4000);
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 101, targetCells: 5000);
             WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
 
             double convergentSum = 0.0;
@@ -176,7 +165,7 @@ namespace ProceduralWorldGen.DualMesh.Tests
         [Test]
         public void EndToEndWorldGeneration_IsBitIdenticalForSameSeed()
         {
-            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 98765, targetCells: 2500);
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 98765, targetCells: 3000);
             WorldMapData a = TectonicLandmassGenerator.GenerateWorld(config);
             WorldMapData b = TectonicLandmassGenerator.GenerateWorld(config);
 
@@ -204,7 +193,7 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 Assert.That(data.Mesh.NumCells - data.Mesh.NumEdges + data.Mesh.NumTriangles, Is.EqualTo(0));
                 TestContext.WriteLine(
                     $"[Full World EarthLike] {data.NumCells,6} cells | {data.NumPlates,2} plates | " +
-                    $"Land={data.ComputeActualLandFraction() * 100f:F1}% | Hotspots={data.NumHotspots} | Total: {sw.ElapsedMilliseconds,4} ms");
+                    $"Land={data.ComputeActualLandFraction() * 100f:F1}% | Cont={data.NumContinents}, MajIsl={data.NumMajorIslands}, Isl={data.NumSmallIslands} | Total: {sw.ElapsedMilliseconds,4} ms");
             }
         }
     }

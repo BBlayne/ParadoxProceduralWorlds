@@ -103,14 +103,14 @@ public static class WorldMapOverlayRenderer
 
             case EMapViewMode.Continents:
             {
-                Color32[] contPalette = BuildDistinctPalette(data.NumContinents + 1, data.Config.Seed + 31);
+                int totalLandmasses = Math.Max(1, data.NumLandmasses);
+                Color32[] contPalette = BuildDistinctPalette(totalLandmasses + 1, data.Config.Seed + 31);
                 contPalette[0] = new Color32(20, 56, 114, 255);
                 for (int c = 0; c < n; c++)
                 {
                     int cid = data.CellContinentId[c];
                     if (!data.CellIsLand[c])
                     {
-                        // Shade shallow continental shelves slightly lighter than deep ocean
                         colors[c] = data.CellCrustType[c] == CrustType.Continental
                             ? new Color32(36, 92, 152, 255)
                             : new Color32(16, 44, 96, 255);
@@ -118,8 +118,10 @@ public static class WorldMapOverlayRenderer
                     else
                     {
                         Color col = (cid >= 0 && cid < contPalette.Length) ? (Color)contPalette[cid] : new Color(0.55f, 0.7f, 0.4f);
-                        // Add mild elevation shading so mountains remain readable on continent map
-                        float elevShade = 0.85f + 0.30f * Mathf.Clamp01(data.CellElevation[c]);
+                        // Make Major Islands & Islands slightly brighter/warmer so they pop clearly next to mainlands
+                        if (data.CellLandmassCategory[c] == LandmassCategory.MajorIsland)
+                            col = Color.Lerp(col, new Color(1.0f, 0.90f, 0.55f), 0.22f);
+                        float elevShade = 0.84f + 0.32f * Mathf.Clamp01(data.CellElevation[c]);
                         col *= elevShade;
                         col.a = 1f;
                         colors[c] = col;

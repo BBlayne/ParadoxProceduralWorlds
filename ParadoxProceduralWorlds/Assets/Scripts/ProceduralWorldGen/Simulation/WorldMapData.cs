@@ -9,6 +9,22 @@ namespace ProceduralWorldGen.Simulation
         Continental = 1
     }
 
+    public enum PlateSizeTier : byte
+    {
+        Major = 0,
+        Minor = 1,
+        Microplate = 2
+    }
+
+    public enum LandmassCategory : byte
+    {
+        Ocean = 0,
+        Continent = 1,
+        MajorIsland = 2,
+        Island = 3,
+        Islet = 4
+    }
+
     public enum PlateBoundaryType : byte
     {
         None = 0,
@@ -29,6 +45,7 @@ namespace ProceduralWorldGen.Simulation
     public struct TectonicPlate
     {
         public int Id;
+        public PlateSizeTier SizeTier;
         /// <summary>Predominant crust character of the plate (individual cells can still be either oceanic or continental).</summary>
         public CrustType DominantCrust;
         public bool IsContinental => DominantCrust == CrustType.Continental;
@@ -42,11 +59,21 @@ namespace ProceduralWorldGen.Simulation
         public double EulerPoleZ;
         public double AngularVelocity;
 
-        // Representative average tangent velocity at the plate's seed cell (for summaries/UI)
+        // Representative tangent velocity at the plate's seed cell
         public double DriftX;
         public double DriftY;
         public float Speed;
         public float BaseElevation;
+    }
+
+    public struct LandmassInfo
+    {
+        public int Id; // 1-based (0 is ocean)
+        public LandmassCategory Category;
+        public int CellCount;
+        public float ShareOfTotalLand;
+        public int SeedCell;
+        public bool IsMajorContinent; // True for the Eurasia-class landmass
     }
 
     /// <summary>
@@ -82,8 +109,11 @@ namespace ProceduralWorldGen.Simulation
         // Per-plate and global metadata
         public TectonicPlate[] Plates { get; internal set; }
         public HotspotTrack[] Hotspots { get; internal set; }
+        public LandmassInfo[] Landmasses { get; internal set; }
         public int NumContinents { get; internal set; }
-        /// <summary>Continent ID chosen as the major "Eurasia" landmass when using Eurasia/Megacontinent modes (0 if none).</summary>
+        public int NumMajorIslands { get; internal set; }
+        public int NumSmallIslands { get; internal set; }
+        /// <summary>Landmass / Continent ID of the major "Eurasia" landmass when using Eurasia/Megacontinent modes (0 if none).</summary>
         public int MajorContinentId { get; internal set; }
 
         // Per-cell layers (length = Mesh.NumCells)
@@ -91,7 +121,9 @@ namespace ProceduralWorldGen.Simulation
         public CrustType[] CellCrustType { get; }
         public float[] CellPlateVelX { get; }
         public float[] CellPlateVelY { get; }
+        /// <summary>Connected landmass ID after sea-level slicing (0 = Ocean, 1..Landmasses.Length sorted largest to smallest).</summary>
         public int[] CellContinentId { get; }
+        public LandmassCategory[] CellLandmassCategory { get; }
         public bool[] CellIsLand { get; }
         public int[] CellCoastDistance { get; }
         public float[] CellElevation { get; }
@@ -117,6 +149,7 @@ namespace ProceduralWorldGen.Simulation
         public int NumTriangles => Mesh.NumTriangles;
         public int NumPlates => Plates != null ? Plates.Length : 0;
         public int NumHotspots => Hotspots != null ? Hotspots.Length : 0;
+        public int NumLandmasses => Landmasses != null ? Landmasses.Length : 0;
 
         public WorldMapData(DualMesh.DualMesh mesh, WorldGenerationConfig config)
         {
@@ -129,12 +162,14 @@ namespace ProceduralWorldGen.Simulation
 
             Plates = Array.Empty<TectonicPlate>();
             Hotspots = Array.Empty<HotspotTrack>();
+            Landmasses = Array.Empty<LandmassInfo>();
 
             CellPlateId = new int[numCells];
             CellCrustType = new CrustType[numCells];
             CellPlateVelX = new float[numCells];
             CellPlateVelY = new float[numCells];
             CellContinentId = new int[numCells];
+            CellLandmassCategory = new LandmassCategory[numCells];
             CellIsLand = new bool[numCells];
             CellCoastDistance = new int[numCells];
             CellElevation = new float[numCells];
@@ -158,6 +193,7 @@ namespace ProceduralWorldGen.Simulation
                 CellPlateId[i] = -1;
                 CellContinentId[i] = OceanContinentId;
                 CellCrustType[i] = CrustType.Oceanic;
+                CellLandmassCategory[i] = LandmassCategory.Ocean;
             }
         }
 

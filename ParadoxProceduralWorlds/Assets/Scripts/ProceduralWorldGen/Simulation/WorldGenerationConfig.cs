@@ -47,11 +47,17 @@ namespace ProceduralWorldGen.Simulation
 
         public int NumTectonicPlates;
         public float ContinentalPlateRatio;
+        /// <summary>Controls how strongly plate sizes follow an Earth-like Major/Minor/Microplate power law (0 = uniform, 1 = strong Earth-like hierarchy).</summary>
+        public float PlateSizeVariance;
         public int NumContinents;
         public float LandToWaterRatio;
         public ContinentDistributionMode ContinentDistribution;
 
         public float PlateBoundaryMountainStrength;
+        /// <summary>Controls volcanic island arc &amp; microplate island uplift along subduction margins (0..1).</summary>
+        public float IslandArcStrength;
+        /// <summary>Controls domain-warped fBM coastline fragmentation, peninsulas, bays, and shelf islands (0..1).</summary>
+        public float CoastlineRoughness;
         public float AncientOrogenyStrength;
         public int AncientOrogenyEpochs;
         public int NumHotspots;
@@ -77,15 +83,18 @@ namespace ProceduralWorldGen.Simulation
                 SiteJitter = 0.75,
                 LloydRelaxationIterations = 1,
                 NumTectonicPlates = 16,
-                ContinentalPlateRatio = 0.45f,
+                ContinentalPlateRatio = 0.48f,
+                PlateSizeVariance = 0.85f,
                 NumContinents = 7,
                 LandToWaterRatio = 0.30f,
                 ContinentDistribution = ContinentDistributionMode.Eurasia,
                 PlateBoundaryMountainStrength = 0.72f,
+                IslandArcStrength = 0.75f,
+                CoastlineRoughness = 0.68f,
                 AncientOrogenyStrength = 0.42f,
                 AncientOrogenyEpochs = 2,
                 NumHotspots = 8,
-                ElevationNoiseAmplitude = 0.16f,
+                ElevationNoiseAmplitude = 0.22f,
                 PlateCohesionBias = 0.45f
             };
 
@@ -93,11 +102,14 @@ namespace ProceduralWorldGen.Simulation
             {
                 case WorldPreset.EarthLike:
                     cfg.NumTectonicPlates = 16;
-                    cfg.ContinentalPlateRatio = 0.45f;
+                    cfg.ContinentalPlateRatio = 0.48f;
+                    cfg.PlateSizeVariance = 0.85f;
                     cfg.NumContinents = 7;
                     cfg.LandToWaterRatio = 0.30f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Eurasia;
                     cfg.PlateBoundaryMountainStrength = 0.72f;
+                    cfg.IslandArcStrength = 0.75f;
+                    cfg.CoastlineRoughness = 0.68f;
                     cfg.AncientOrogenyStrength = 0.42f;
                     cfg.AncientOrogenyEpochs = 2;
                     cfg.NumHotspots = 8;
@@ -106,10 +118,13 @@ namespace ProceduralWorldGen.Simulation
                 case WorldPreset.Pangaea:
                     cfg.NumTectonicPlates = 12;
                     cfg.ContinentalPlateRatio = 0.50f;
+                    cfg.PlateSizeVariance = 0.75f;
                     cfg.NumContinents = 3;
-                    cfg.LandToWaterRatio = 0.38f;
+                    cfg.LandToWaterRatio = 0.36f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Megacontinent;
                     cfg.PlateBoundaryMountainStrength = 0.80f;
+                    cfg.IslandArcStrength = 0.65f;
+                    cfg.CoastlineRoughness = 0.62f;
                     cfg.AncientOrogenyStrength = 0.50f;
                     cfg.AncientOrogenyEpochs = 2;
                     cfg.NumHotspots = 6;
@@ -118,10 +133,13 @@ namespace ProceduralWorldGen.Simulation
                 case WorldPreset.TwinContinents:
                     cfg.NumTectonicPlates = 14;
                     cfg.ContinentalPlateRatio = 0.45f;
+                    cfg.PlateSizeVariance = 0.80f;
                     cfg.NumContinents = 2;
                     cfg.LandToWaterRatio = 0.32f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Balanced;
-                    cfg.PlateBoundaryMountainStrength = 0.65f;
+                    cfg.PlateBoundaryMountainStrength = 0.68f;
+                    cfg.IslandArcStrength = 0.70f;
+                    cfg.CoastlineRoughness = 0.65f;
                     cfg.AncientOrogenyStrength = 0.38f;
                     cfg.AncientOrogenyEpochs = 2;
                     cfg.NumHotspots = 6;
@@ -130,10 +148,13 @@ namespace ProceduralWorldGen.Simulation
                 case WorldPreset.Archipelago:
                     cfg.NumTectonicPlates = 18;
                     cfg.ContinentalPlateRatio = 0.25f;
+                    cfg.PlateSizeVariance = 0.90f;
                     cfg.NumContinents = 12;
                     cfg.LandToWaterRatio = 0.22f;
                     cfg.ContinentDistribution = ContinentDistributionMode.Archipelago;
-                    cfg.PlateBoundaryMountainStrength = 0.60f;
+                    cfg.PlateBoundaryMountainStrength = 0.62f;
+                    cfg.IslandArcStrength = 0.95f;
+                    cfg.CoastlineRoughness = 0.85f;
                     cfg.AncientOrogenyStrength = 0.25f;
                     cfg.AncientOrogenyEpochs = 1;
                     cfg.NumHotspots = 12;

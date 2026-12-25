@@ -34,6 +34,10 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Text _continentsValueText;
     private Slider _landRatioSlider;
     private Text _landRatioValueText;
+    private Slider _roughnessSlider;
+    private Text _roughnessValueText;
+    private Slider _islandArcsSlider;
+    private Text _islandArcsValueText;
     private InputField _seedInput;
     private Dropdown _viewModeDropdown;
     private Toggle _toggleBoundaries;
@@ -196,6 +200,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
         (_landRatioSlider, _landRatioValueText) = CreateLabeledSlider(
             _settingsBody.transform, "Landmass %", 10f, 70f, 30f, wholeNumbers: true,
             val => _landRatioValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        // Coastline roughness / domain warp slider
+        (_roughnessSlider, _roughnessValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Coast Roughness", 10f, 100f, 68f, wholeNumbers: true,
+            val => _roughnessValueText.text = $"{Mathf.RoundToInt(val)}%");
+
+        // Volcanic island arcs slider
+        (_islandArcsSlider, _islandArcsValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Island Arcs", 0f, 100f, 75f, wholeNumbers: true,
+            val => _islandArcsValueText.text = $"{Mathf.RoundToInt(val)}%");
 
         // Seed row
         GameObject seedRow = CreateHorizontalRow(_settingsBody.transform, "SeedRow", 26f, Color.clear, new RectOffset(0, 0, 0, 0));
@@ -375,16 +389,23 @@ public class WorldGenRuntimeUI : MonoBehaviour
         float headingDeg = (Mathf.Atan2(vx, vy) * Mathf.Rad2Deg + 360f) % 360f;
         float latDeg = data.CellLatitude[cellId] * 90f;
 
-        string continentLabel = contId == WorldMapData.OceanContinentId
+        LandmassCategory lmCat = data.CellLandmassCategory[cellId];
+        string landmassLabel = contId == WorldMapData.OceanContinentId
             ? "Ocean"
-            : (contId == data.MajorContinentId ? $"#{contId} (Eurasia)" : $"#{contId}");
+            : (contId == data.MajorContinentId
+                ? $"#{contId} Eurasia ({lmCat})"
+                : $"#{contId} ({lmCat})");
+        if (contId > 0 && contId <= data.NumLandmasses)
+        {
+            landmassLabel += $" [{data.Landmasses[contId - 1].CellCount:N0} cells]";
+        }
 
         var sb = new StringBuilder();
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
         sb.AppendLine($"Surface: {(data.CellIsLand[cellId] ? "Land" : "Ocean")}  |  Crust: {data.CellCrustType[cellId]}");
-        sb.AppendLine($"Continent: {continentLabel}  |  Coast Dist: {data.CellCoastDistance[cellId]}");
-        sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00}  |  Temp: {data.CellTemperature[cellId]:F2}");
-        sb.AppendLine($"Plate: #{plateId} ({plate.DominantCrust}, {plate.ContinentalCellFraction * 100f:F0}% Cont)");
+        sb.AppendLine($"Landmass: {landmassLabel}");
+        sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00}  |  Coast Dist: {data.CellCoastDistance[cellId]}  |  Temp: {data.CellTemperature[cellId]:F2}");
+        sb.AppendLine($"Plate: #{plateId} [{plate.SizeTier}] ({plate.DominantCrust}, {plate.ContinentalCellFraction * 100f:F0}% Cont)");
         sb.AppendLine($"Motion: {speed:F2} u/t @ {headingDeg:F0}°  ({vx:+0.00;-0.00}, {vy:+0.00;-0.00})");
         sb.AppendLine($"Boundary: {(strongestBoundary == PlateBoundaryType.None ? "Interior" : $"{strongestBoundary} ({strongestStress:+0.00;-0.00})")}");
         sb.AppendLine($"Ancient Orogeny: {data.CellAncientOrogeny[cellId]:F2}{(hasAncientSuture ? " [Suture]" : "")}");
@@ -455,6 +476,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         _landRatioSlider.value = Mathf.RoundToInt(cfg.LandToWaterRatio * 100f);
         _landRatioValueText.text = $"{Mathf.RoundToInt(_landRatioSlider.value)}%";
+
+        _roughnessSlider.value = Mathf.RoundToInt(cfg.CoastlineRoughness * 100f);
+        _roughnessValueText.text = $"{Mathf.RoundToInt(_roughnessSlider.value)}%";
+
+        _islandArcsSlider.value = Mathf.RoundToInt(cfg.IslandArcStrength * 100f);
+        _islandArcsValueText.text = $"{Mathf.RoundToInt(_islandArcsSlider.value)}%";
         _suppressCallbacks = false;
     }
 
@@ -505,6 +532,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         config.NumTectonicPlates = plates;
         config.NumContinents = continents;
         config.LandToWaterRatio = landRatio;
+        config.CoastlineRoughness = _roughnessSlider.value / 100f;
+        config.IslandArcStrength = _islandArcsSlider.value / 100f;
         config.CylindricalWrapX = wg.CylindricalWrapX;
         config.LloydRelaxationIterations = wg.LloydRelaxationIterations;
         config.SiteLayout = wg.SiteLayout;
@@ -580,7 +609,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         {
             _statsText.text =
                 $"{data.NumCells:N0} cells | {wg.LastGenerationMs} ms | Land {data.ComputeActualLandFraction() * 100f:F1}%\n" +
-                $"Plates: {data.NumPlates} | Continents: {data.NumContinents} (Eurasia #{data.MajorContinentId}) | Hotspots: {data.NumHotspots}";
+                $"Plates: {data.NumPlates} | Continents: {data.NumContinents} | Maj.Islands: {data.NumMajorIslands} | Islands: {data.NumSmallIslands}";
         }
     }
 
