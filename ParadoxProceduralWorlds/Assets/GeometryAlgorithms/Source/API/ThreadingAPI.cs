@@ -6,7 +6,10 @@ using Jobberwocky.GeometryAlgorithms.Source.Core;
 
 namespace Jobberwocky.GeometryAlgorithms.Source.API
 {
-    public abstract class ThreadingAPI
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+    public abstract partial class ThreadingAPI
     {
         protected static List<ThreadingResult> ThreadingResultQueue = new List<ThreadingResult>();
 

@@ -25,7 +25,10 @@ uiManager.RegisterUI(myTooltip);
  */
 
 
-public class WorldGenUIManager : MonoBehaviour
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+public partial class WorldGenUIManager : MonoBehaviour
 {
 	private static WorldGenUIManager m_Instance = null;
 	public static WorldGenUIManager Instance

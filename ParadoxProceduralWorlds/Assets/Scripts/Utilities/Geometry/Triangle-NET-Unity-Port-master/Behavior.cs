@@ -13,6 +13,9 @@ namespace TriangleNet
     /// <summary>
     /// Controls the behavior of the meshing software.
     /// </summary>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     class Behavior
     {
         bool poly = false;

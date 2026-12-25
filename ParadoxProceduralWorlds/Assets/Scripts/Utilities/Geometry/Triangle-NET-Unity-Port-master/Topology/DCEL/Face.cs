@@ -12,6 +12,9 @@ namespace TriangleNet.Topology.DCEL
     /// <summary>
     /// A face of DCEL mesh.
     /// </summary>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class Face
     {
         #region Static initialization of "Outer Space" face

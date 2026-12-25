@@ -308,7 +308,7 @@ public class TNetNodeGraphFactory : INodeGraphFactory<TriangleNetTriangulator>
 					}
 					catch (System.Exception e)
 					{
-						Debug.LogError("Exception at i=" + i + ", and j=" + j);
+						Debug.LogError("Exception at i=" + i + ", and j=" + j + ": " + e.Message);
 					}					
 				}
 				else

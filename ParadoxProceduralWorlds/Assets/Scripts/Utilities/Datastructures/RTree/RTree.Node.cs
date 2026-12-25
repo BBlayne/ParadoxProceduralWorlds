@@ -4,6 +4,9 @@ using System.Linq;
 
 namespace RTree
 {
+#if UNITY_6000_7_OR_NEWER
+	[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
 	public partial class RTree<T>
 	{
 		internal class Node : ISpatialData

@@ -69,6 +69,7 @@ public class WireframeImageEffect : MonoBehaviour
         ApplyShader();
     }
 
+#pragma warning disable CS0618
     private void ApplyShader()
     {
         if (wireframeType != lastWireframeType)
@@ -102,6 +103,7 @@ public class WireframeImageEffect : MonoBehaviour
         cam.backgroundColor = initialClearColor;
         cam.clearFlags = initialClearFlag;
     }
+#pragma warning restore CS0618
 }
 
 }

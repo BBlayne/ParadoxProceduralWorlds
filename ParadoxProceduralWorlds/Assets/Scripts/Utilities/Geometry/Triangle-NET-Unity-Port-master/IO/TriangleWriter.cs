@@ -16,6 +16,9 @@ namespace TriangleNet.IO
     /// <summary>
     /// Helper methods for writing Triangle file formats.
     /// </summary>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class TriangleWriter
     {
         static NumberFormatInfo nfi = NumberFormatInfo.InvariantInfo;

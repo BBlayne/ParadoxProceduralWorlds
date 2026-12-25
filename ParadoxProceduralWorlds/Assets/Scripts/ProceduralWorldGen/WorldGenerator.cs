@@ -18,7 +18,10 @@ public enum EMapViewMode
     Temperature
 }
 
-public static class WorldEvents
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+public static partial class WorldEvents
 {
     // Static global event
     public static Action OnWorldMapGenerationFinished;
@@ -30,7 +33,10 @@ public static class WorldEvents
     }
 }
 
-public class WorldGenerator : MonoBehaviour
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+public partial class WorldGenerator : MonoBehaviour
 {
 	/* 
      * World & Noise Settings 
@@ -78,12 +84,9 @@ public class WorldGenerator : MonoBehaviour
 
 	public Material WireframeMaterial = null;
 
-	private RenderTexture _heightMap = null;
 	private RenderTexture _silhouetteMap = null;
 	private RenderTexture PolyMapRT = null;
 	private RenderTexture ContinentMapRT = null;
-
-	private UnityEngine.Mesh TestMesh = null;
 
 	struct Edge
 	{
@@ -93,14 +96,12 @@ public class WorldGenerator : MonoBehaviour
 
 	private List<Edge> TestEdges = new List<Edge>();
 
-	private bool bDisplayPossionPoints = true;
 	private List<Vector3> PoissonPoints = new List<Vector3>();
 
 	public Material UnlitMaterial;
 	public Material UnlitTextureMaterial;
 
 	NoiseGenerator noiseGen = null;
-	ProceduralWorlds.ShapeGenerator shapeGen = null;
 	ProceduralWorlds.PolygonalMapGenerator PolyMapGen = null;
 
 	public Texture2D VoronoiTexture = null;
@@ -148,11 +149,11 @@ public class WorldGenerator : MonoBehaviour
 	public TMP_Text TestTMPText = null;
 
 	private string AppPath = "";
-	private string ImageExportPath = "../ExportedImages";
 
 	public delegate void OnRegionsGeneratedDelegate(RegionGenerator.RegionDebugInfo regionDebugInfo);
 	public static OnRegionsGeneratedDelegate regionsGeneratedDelegate;
 
+	[NonSerialized]
 	public World CurrentWorld;
 
 	void OnDrawGizmos()

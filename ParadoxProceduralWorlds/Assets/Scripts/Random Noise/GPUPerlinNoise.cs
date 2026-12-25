@@ -5,6 +5,9 @@ namespace ImprovedPerlinNoiseProject
 {
     public enum NOISE_STLYE {  FBM = 0, TURBULENT = 1, RIDGED = 2 }
 
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class GPUPerlinNoise
     {
         public Texture2D PermutationTable1D { get; private set; }

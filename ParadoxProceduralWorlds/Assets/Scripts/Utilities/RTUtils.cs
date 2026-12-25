@@ -38,7 +38,10 @@ using TMPro;
 
 namespace Nothke.Utils
 {
-    public static class RTUtils
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+    public static partial class RTUtils
     {
         #region Quad creation
 

@@ -2,7 +2,10 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
-public static class WorldNoise3D
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+public static partial class WorldNoise3D
 {
 	private static int seed_;
 

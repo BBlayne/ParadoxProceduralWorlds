@@ -1,7 +1,10 @@
 ﻿using System;
 using UnityEngine;
 
-public static class NoiseS3D {
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.AutoStaticsCleanup]
+#endif
+public static partial class NoiseS3D {
 	
 	private static int seed_;
 	

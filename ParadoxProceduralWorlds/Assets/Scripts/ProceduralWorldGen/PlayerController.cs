@@ -89,7 +89,7 @@ public class PlayerController : MonoBehaviour
 
 		if (m_MainCanvas == null )
 		{
-			m_MainCanvas = FindFirstObjectByType<Canvas>();
+			m_MainCanvas = FindAnyObjectByType<Canvas>();
 		}
     }
 

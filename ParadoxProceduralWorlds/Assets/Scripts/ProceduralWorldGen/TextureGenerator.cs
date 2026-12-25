@@ -13,13 +13,16 @@ using Jobberwocky.GeometryAlgorithms.Source.Core;
 using Jobberwocky.GeometryAlgorithms.Source.Parameters;
 
 
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
 public static class TextureGenerator
 {
     public static string AppPath = Application.dataPath + "/../ExportedImages/";
 
-    private static string shaderPath = "Shaders/TextureUtilShader";
-    private static string DrawPixelsToTexShaderPath = "Shaders/DrawPixelsToTexture";
-    private static string noShaderMsg = "Could not find the compute shader. Did you move/rename any of the files?";
+    private const string shaderPath = "Shaders/TextureUtilShader";
+    private const string DrawPixelsToTexShaderPath = "Shaders/DrawPixelsToTexture";
+    private const string noShaderMsg = "Could not find the compute shader. Did you move/rename any of the files?";
 
     private static void SetShaderVars
     (
@@ -31,7 +34,7 @@ public static class TextureGenerator
         InShader.SetVectorArray("colours", InColours);
     }
 
-    private static int MAX_POINTS = 25;
+    private const int MAX_POINTS = 25;
 
     private struct RegionFace
     {

@@ -15,6 +15,9 @@ namespace TriangleNet
     /// <remarks>Using singleton pattern as proposed by Jon Skeet.
     /// http://csharpindepth.com/Articles/General/Singleton.aspx
     /// </remarks>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public sealed class Log : ILog<LogItem>
     {
         /// <summary>

@@ -16,6 +16,9 @@ namespace TriangleNet.IO
     /// <summary>
     /// Helper methods for reading Triangle file formats.
     /// </summary>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class TriangleReader
     {
         static NumberFormatInfo nfi = NumberFormatInfo.InvariantInfo;

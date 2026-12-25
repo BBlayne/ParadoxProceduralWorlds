@@ -16,6 +16,9 @@ namespace TriangleNet.Meshing.Algorithm
     /// <summary>
     /// Builds a delaunay triangulation using the sweepline algorithm.
     /// </summary>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class SweepLine : ITriangulator
     {
         static int randomseed = 1;

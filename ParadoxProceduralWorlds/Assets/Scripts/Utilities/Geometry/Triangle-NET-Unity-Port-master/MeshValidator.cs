@@ -11,6 +11,9 @@ namespace TriangleNet
     using TriangleNet.Topology;
     using TriangleNet.Geometry;
 
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class MeshValidator
     {
         private static RobustPredicates predicates = RobustPredicates.Default;

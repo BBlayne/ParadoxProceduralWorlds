@@ -35,6 +35,9 @@ namespace TriangleNet.IO
     /// ...
     /// id_n p1 p2 p3 n1 n2 n3
     /// </remarks>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     class DebugWriter
     {
         static NumberFormatInfo nfi = CultureInfo.InvariantCulture.NumberFormat;

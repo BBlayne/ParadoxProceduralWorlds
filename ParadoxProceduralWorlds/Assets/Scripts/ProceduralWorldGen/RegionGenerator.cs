@@ -19,12 +19,15 @@ using RTree;
    
  
  */
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
 public class RegionGenerator
 {
     public static string AppPath = Application.dataPath + "/Temp/";
 
-    private static string shaderPath = "Shaders/TextureUtilShader";
-    private static string noShaderMsg = "Could not find the compute shader. Did you move/rename any of the files?";
+    private const string shaderPath = "Shaders/TextureUtilShader";
+    private const string noShaderMsg = "Could not find the compute shader. Did you move/rename any of the files?";
 
     private struct RegionBound
     {

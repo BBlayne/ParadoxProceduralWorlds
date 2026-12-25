@@ -24,6 +24,9 @@ namespace TriangleNet
     /// command prompt with the command "CL /P /C EXACT.C", see
     /// http://msdn.microsoft.com/en-us/library/8z9z0bx6.aspx
     /// </remarks>
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public class RobustPredicates : IPredicates
     {
         #region Default predicates instance (Singleton)
