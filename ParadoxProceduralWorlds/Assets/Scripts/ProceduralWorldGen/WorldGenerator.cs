@@ -259,16 +259,36 @@ public partial class WorldGenerator : MonoBehaviour
 
 	void Awake()
 	{
-		if (Instance == null)
+		if (Instance == null || Instance == this)
 		{
 			Instance = this;
 		}
-		else if (Instance != this)
+		else
 		{
 			Destroy(this);
 		}
+	}
 
-		DontDestroyOnLoad(this);
+	void OnDestroy()
+	{
+		if (_generationCoroutine != null)
+		{
+			StopCoroutine(_generationCoroutine);
+			_generationCoroutine = null;
+		}
+		IsGenerating = false;
+
+		if (_cachedFilledMesh != null)
+		{
+			Destroy(_cachedFilledMesh);
+			_cachedFilledMesh = null;
+		}
+
+		ResetRtx(_selectionRT);
+		ResetRtx(_overlayRT);
+
+		if (Instance == this)
+			Instance = null;
 	}
 
 	public void GenerateWorld2()

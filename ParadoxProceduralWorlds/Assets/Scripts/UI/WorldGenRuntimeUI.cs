@@ -6,6 +6,7 @@ using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 /// <summary>
@@ -172,10 +173,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
         var csf = panel.AddComponent<ContentSizeFitter>();
         csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-        // Title bar with collapse toggle
+        // Title bar with Main Menu & collapse toggle
         GameObject header = CreateHorizontalRow(panel.transform, "Header", 28f, HeaderBg, new RectOffset(8, 6, 3, 3));
         CreateLabel(header.transform, "World Generator", 14, FontStyle.Bold, TextLight, flexWidth: 1f);
-        Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 54f, 22f, ToggleSettingsCollapsed);
+        CreateButton(header.transform, "Menu", SecondaryBtn, 52f, 22f, () => SceneManager.LoadScene("MainMenu"));
+        Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 50f, 22f, ToggleSettingsCollapsed);
         _collapseBtnText = collapseBtn.GetComponentInChildren<Text>();
 
         // Collapsible body
