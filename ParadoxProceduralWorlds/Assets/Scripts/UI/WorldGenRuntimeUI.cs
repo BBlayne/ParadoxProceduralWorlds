@@ -25,8 +25,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Canvas _canvas;
 
     // Left settings panel controls
+    private RectTransform _settingsPanelRect;
     private GameObject _settingsScrollRoot;
+    private ScrollRect _settingsScrollRect;
     private GameObject _settingsBody;
+    private GameObject _settingsFooter;
     private Text _collapseBtnText;
     private Dropdown _presetDropdown;
     private Slider _cellCountSlider;
@@ -184,23 +187,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private void BuildSettingsPanel()
     {
         GameObject panel = CreatePanel(_canvas.transform, "MapSettingsPanel", PanelBg);
-        RectTransform rt = panel.GetComponent<RectTransform>();
-        rt.anchorMin = new Vector2(0f, 1f);
-        rt.anchorMax = new Vector2(0f, 1f);
-        rt.pivot = new Vector2(0f, 1f);
-        rt.anchoredPosition = new Vector2(14f, -14f);
-        rt.sizeDelta = new Vector2(360f, 0f);
+        _settingsPanelRect = panel.GetComponent<RectTransform>();
+        ApplySettingsPanelLayout(expanded: true);
 
         var vlg = panel.AddComponent<VerticalLayoutGroup>();
         vlg.padding = new RectOffset(10, 10, 7, 8);
-        vlg.spacing = 4f;
+        vlg.spacing = 6f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
-
-        var csf = panel.AddComponent<ContentSizeFitter>();
-        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         // Title bar with Main Menu & collapse toggle
         GameObject header = CreateHorizontalRow(panel.transform, "Header", 28f, HeaderBg, new RectOffset(8, 6, 3, 3));
@@ -209,32 +205,41 @@ public class WorldGenRuntimeUI : MonoBehaviour
         Button collapseBtn = CreateButton(header.transform, "Hide", SecondaryBtn, 50f, 22f, ToggleSettingsCollapsed);
         _collapseBtnText = collapseBtn.GetComponentInChildren<Text>();
 
-        // Collapsible scrollable body (guarantees all sliders/toggles fit cleanly on any resolution)
-        _settingsScrollRoot = new GameObject("SettingsScrollArea");
+        // Collapsible scrollable body (stretches to exact remaining screen height on any resolution/aspect ratio)
+        _settingsScrollRoot = new GameObject("SettingsScrollArea", typeof(RectTransform));
         _settingsScrollRoot.transform.SetParent(panel.transform, false);
+        var scrollBg = _settingsScrollRoot.AddComponent<Image>();
+        scrollBg.color = new Color(0f, 0f, 0f, 0f);
+        scrollBg.raycastTarget = true;
+
         var scrollLe = _settingsScrollRoot.AddComponent<LayoutElement>();
-        scrollLe.preferredHeight = 960f;
+        scrollLe.minHeight = 0f;
         scrollLe.flexibleHeight = 1f;
 
-        var scrollRect = _settingsScrollRoot.AddComponent<ScrollRect>();
-        scrollRect.horizontal = false;
-        scrollRect.vertical = true;
-        scrollRect.movementType = ScrollRect.MovementType.Clamped;
-        scrollRect.scrollSensitivity = 28f;
+        _settingsScrollRect = _settingsScrollRoot.AddComponent<ScrollRect>();
+        _settingsScrollRect.horizontal = false;
+        _settingsScrollRect.vertical = true;
+        _settingsScrollRect.movementType = ScrollRect.MovementType.Clamped;
+        _settingsScrollRect.inertia = true;
+        _settingsScrollRect.decelerationRate = 0.135f;
+        _settingsScrollRect.scrollSensitivity = 38f;
 
-        var viewportGo = new GameObject("Viewport");
+        var viewportGo = new GameObject("Viewport", typeof(RectTransform));
         viewportGo.transform.SetParent(_settingsScrollRoot.transform, false);
+        var vpImg = viewportGo.AddComponent<Image>();
+        vpImg.color = new Color(0f, 0f, 0f, 0f);
+        vpImg.raycastTarget = true;
         viewportGo.AddComponent<RectMask2D>();
         var vpRt = viewportGo.GetComponent<RectTransform>();
         vpRt.anchorMin = Vector2.zero;
         vpRt.anchorMax = Vector2.one;
         vpRt.offsetMin = Vector2.zero;
-        vpRt.offsetMax = Vector2.zero;
-        scrollRect.viewport = vpRt;
+        vpRt.offsetMax = new Vector2(-14f, 0f);
+        _settingsScrollRect.viewport = vpRt;
 
-        _settingsBody = new GameObject("SettingsBody");
+        _settingsBody = new GameObject("SettingsBody", typeof(RectTransform));
         _settingsBody.transform.SetParent(viewportGo.transform, false);
-        var bodyRt = _settingsBody.AddComponent<RectTransform>();
+        var bodyRt = _settingsBody.GetComponent<RectTransform>();
         bodyRt.anchorMin = new Vector2(0f, 1f);
         bodyRt.anchorMax = new Vector2(1f, 1f);
         bodyRt.pivot = new Vector2(0.5f, 1f);
@@ -242,7 +247,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         bodyRt.sizeDelta = Vector2.zero;
 
         var bodyVlg = _settingsBody.AddComponent<VerticalLayoutGroup>();
-        bodyVlg.padding = new RectOffset(0, 4, 2, 6);
+        bodyVlg.padding = new RectOffset(0, 4, 2, 8);
         bodyVlg.spacing = 4f;
         bodyVlg.childControlWidth = true;
         bodyVlg.childControlHeight = true;
@@ -251,7 +256,13 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         var bodyCsf = _settingsBody.AddComponent<ContentSizeFitter>();
         bodyCsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        scrollRect.content = bodyRt;
+        _settingsScrollRect.content = bodyRt;
+
+        // Visible vertical scrollbar pinned along the right edge of SettingsScrollArea
+        Scrollbar scrollbar = CreateVerticalScrollbar(_settingsScrollRoot.transform, "SettingsScrollbar", width: 10f);
+        _settingsScrollRect.verticalScrollbar = scrollbar;
+        _settingsScrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+        _settingsScrollRect.verticalScrollbarSpacing = 4f;
 
         // Preset dropdown
         _presetDropdown = CreateLabeledDropdown(
@@ -349,16 +360,6 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _seedInput.text = $"World-{UnityEngine.Random.Range(1000, 99999)}";
         });
 
-        // Action buttons
-        GameObject actionRow = CreateHorizontalRow(_settingsBody.transform, "ActionRow", 28f, Color.clear, new RectOffset(0, 0, 1, 1));
-        CreateButton(actionRow.transform, "Generate World", AccentBtn, 0f, 28f, OnGenerateClicked, flexWidth: 1f);
-        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 62f, 28f, () =>
-        {
-            var pc = FindAnyObjectByType<PlayerController>();
-            if (pc != null) pc.FitMapToView(instant: false);
-        });
-        CreateButton(actionRow.transform, "Screenshot", new Color(0.18f, 0.52f, 0.36f, 1.0f), 82f, 28f, OnScreenshotClicked);
-
         // Base Map View Mode & Projection Switcher
         CreateSectionHeader(_settingsBody.transform, "Projection, Layers & Overlays");
         _projectionDropdown = CreateLabeledDropdown(
@@ -422,9 +423,55 @@ public class WorldGenRuntimeUI : MonoBehaviour
         // Bold Color-Coded Boundary & Feature Legend
         BuildLegend(_settingsBody.transform);
 
-        // Live Stats Footer
-        _statsText = CreateLabel(_settingsBody.transform, "Ready...", 11, FontStyle.Italic, TextMuted, preferredHeight: 34f);
+        // Pinned footer: Generate / Fit / Screenshot + Live Stats (always reachable without scrolling)
+        _settingsFooter = CreatePanel(panel.transform, "SettingsFooter", new Color(0.07f, 0.09f, 0.13f, 0.96f));
+        var footerVlg = _settingsFooter.AddComponent<VerticalLayoutGroup>();
+        footerVlg.padding = new RectOffset(4, 4, 5, 4);
+        footerVlg.spacing = 4f;
+        footerVlg.childControlWidth = true;
+        footerVlg.childControlHeight = true;
+        footerVlg.childForceExpandWidth = true;
+        footerVlg.childForceExpandHeight = false;
+
+        GameObject actionRow = CreateHorizontalRow(_settingsFooter.transform, "ActionRow", 28f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(actionRow.transform, "Generate World", AccentBtn, 0f, 28f, OnGenerateClicked, flexWidth: 1f);
+        CreateButton(actionRow.transform, "Fit Map", SecondaryBtn, 62f, 28f, () =>
+        {
+            var pc = FindAnyObjectByType<PlayerController>();
+            if (pc != null) pc.FitMapToView(instant: false);
+        });
+        CreateButton(actionRow.transform, "Screenshot", new Color(0.18f, 0.52f, 0.36f, 1.0f), 82f, 28f, OnScreenshotClicked);
+
+        _statsText = CreateLabel(_settingsFooter.transform, "Ready...", 11, FontStyle.Italic, TextMuted, preferredHeight: 30f);
         _statsText.horizontalOverflow = HorizontalWrapMode.Wrap;
+
+        Canvas.ForceUpdateCanvases();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(bodyRt);
+        _settingsScrollRect.verticalNormalizedPosition = 1f;
+    }
+
+    private void ApplySettingsPanelLayout(bool expanded)
+    {
+        if (_settingsPanelRect == null) return;
+        const float panelWidth = 368f;
+        const float margin = 14f;
+
+        if (expanded)
+        {
+            _settingsPanelRect.anchorMin = new Vector2(0f, 0f);
+            _settingsPanelRect.anchorMax = new Vector2(0f, 1f);
+            _settingsPanelRect.pivot = new Vector2(0f, 1f);
+            _settingsPanelRect.offsetMin = new Vector2(margin, margin);
+            _settingsPanelRect.offsetMax = new Vector2(margin + panelWidth, -margin);
+        }
+        else
+        {
+            _settingsPanelRect.anchorMin = new Vector2(0f, 1f);
+            _settingsPanelRect.anchorMax = new Vector2(0f, 1f);
+            _settingsPanelRect.pivot = new Vector2(0f, 1f);
+            _settingsPanelRect.anchoredPosition = new Vector2(margin, -margin);
+            _settingsPanelRect.sizeDelta = new Vector2(panelWidth, 44f);
+        }
     }
 
     private void BuildLegend(Transform parent)
@@ -753,6 +800,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
         GameObject target = _settingsScrollRoot != null ? _settingsScrollRoot : _settingsBody;
         bool next = !target.activeSelf;
         target.SetActive(next);
+        if (_settingsFooter != null)
+            _settingsFooter.SetActive(next);
+        ApplySettingsPanelLayout(expanded: next);
         _collapseBtnText.text = next ? "Hide" : "Show";
     }
 
@@ -1341,8 +1391,10 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         var scrollRect = templateGo.AddComponent<ScrollRect>();
         scrollRect.horizontal = false;
+        scrollRect.movementType = ScrollRect.MovementType.Clamped;
+        scrollRect.scrollSensitivity = 28f;
 
-        var viewportGo = new GameObject("Viewport");
+        var viewportGo = new GameObject("Viewport", typeof(RectTransform));
         viewportGo.transform.SetParent(templateGo.transform, false);
         viewportGo.AddComponent<Image>().color = Color.white;
         viewportGo.AddComponent<Mask>().showMaskGraphic = false;
@@ -1350,7 +1402,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
         vrt.anchorMin = Vector2.zero;
         vrt.anchorMax = Vector2.one;
         vrt.offsetMin = Vector2.zero;
-        vrt.offsetMax = Vector2.zero;
+        vrt.offsetMax = new Vector2(-10f, 0f);
+
+        Scrollbar ddScrollbar = CreateVerticalScrollbar(templateGo.transform, "Scrollbar", width: 8f);
+        scrollRect.verticalScrollbar = ddScrollbar;
+        scrollRect.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHideAndExpandViewport;
+        scrollRect.verticalScrollbarSpacing = 2f;
 
         var contentGo = new GameObject("Content");
         contentGo.transform.SetParent(viewportGo.transform, false);
@@ -1441,6 +1498,53 @@ public class WorldGenRuntimeUI : MonoBehaviour
         toggle.onValueChanged.AddListener(v => onChanged?.Invoke(v));
 
         return toggle;
+    }
+
+    private static Scrollbar CreateVerticalScrollbar(Transform parent, string name, float width)
+    {
+        var sbGo = new GameObject(name, typeof(RectTransform));
+        sbGo.transform.SetParent(parent, false);
+        var trackImg = sbGo.AddComponent<Image>();
+        trackImg.color = new Color(0.05f, 0.07f, 0.11f, 0.90f);
+
+        var sbRt = sbGo.GetComponent<RectTransform>();
+        sbRt.anchorMin = new Vector2(1f, 0f);
+        sbRt.anchorMax = new Vector2(1f, 1f);
+        sbRt.pivot = new Vector2(1f, 0.5f);
+        sbRt.offsetMin = new Vector2(-width, 0f);
+        sbRt.offsetMax = Vector2.zero;
+
+        var slidingArea = new GameObject("Sliding Area", typeof(RectTransform));
+        slidingArea.transform.SetParent(sbGo.transform, false);
+        var saRt = slidingArea.GetComponent<RectTransform>();
+        saRt.anchorMin = Vector2.zero;
+        saRt.anchorMax = Vector2.one;
+        saRt.offsetMin = new Vector2(1f, 2f);
+        saRt.offsetMax = new Vector2(-1f, -2f);
+
+        var handleGo = new GameObject("Handle", typeof(RectTransform));
+        handleGo.transform.SetParent(slidingArea.transform, false);
+        var handleImg = handleGo.AddComponent<Image>();
+        handleImg.color = new Color(0.36f, 0.50f, 0.68f, 0.95f);
+        var handleRt = handleGo.GetComponent<RectTransform>();
+        handleRt.anchorMin = Vector2.zero;
+        handleRt.anchorMax = Vector2.one;
+        handleRt.offsetMin = Vector2.zero;
+        handleRt.offsetMax = Vector2.zero;
+
+        var sb = sbGo.AddComponent<Scrollbar>();
+        sb.handleRect = handleRt;
+        sb.targetGraphic = handleImg;
+        sb.direction = Scrollbar.Direction.BottomToTop;
+
+        ColorBlock colors = sb.colors;
+        colors.normalColor = new Color(0.36f, 0.50f, 0.68f, 0.95f);
+        colors.highlightedColor = new Color(0.48f, 0.66f, 0.88f, 1.0f);
+        colors.pressedColor = new Color(0.28f, 0.58f, 0.88f, 1.0f);
+        colors.selectedColor = colors.normalColor;
+        sb.colors = colors;
+
+        return sb;
     }
 
     private InputField CreateInputField(Transform parent, string initialText)
