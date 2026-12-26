@@ -92,7 +92,8 @@ namespace ProceduralWorldGen.DualMesh
             for (int c = 0; c < numCells; c++)
             {
                 int count = mesh.GetCellPolygon(c, poly);
-                if (count < 3 || count > poly.Length)
+                bool isGlobePolarBoundary = projection == MapProjectionMode.Globe3D && mesh.IsCylindrical && mesh.CellIsBoundary[c];
+                if (count > poly.Length || (isGlobePolarBoundary ? count < 2 : count < 3))
                     continue;
 
                 int tx = c % texW;
@@ -200,15 +201,16 @@ namespace ProceduralWorldGen.DualMesh
                 }
                 else // MapProjectionMode.Globe3D
                 {
-                    AppendSpherePolygonFan(poly, count, w, h, globeRadius, uv, vertices, uvs, indices);
+                    if (mesh.IsCylindrical && mesh.CellIsBoundary[c])
+                    {
+                        bool isNorth = mesh.CellSites[c].Y > h * 0.5;
+                        AppendSpherePolarBoundaryFan(poly, count, w, h, globeRadius, isNorth, uv, vertices, uvs, indices);
+                    }
+                    else
+                    {
+                        AppendSphereInteriorCellFan(mesh.CellSites[c], poly, count, w, h, globeRadius, uv, vertices, uvs, indices);
+                    }
                 }
-            }
-
-            // Close tiny pinholes at the exact North & South poles in 3D Globe mode using nearest polar cell UVs
-            if (projection == MapProjectionMode.Globe3D && numCells > 0)
-            {
-                AppendPolarCap(mesh, isNorth: true, globeRadius, texW, texH, vertices, uvs, indices);
-                AppendPolarCap(mesh, isNorth: false, globeRadius, texW, texH, vertices, uvs, indices);
             }
 
             var unityMesh = new Mesh { name = $"DualMesh_VoronoiFilled_{projection}" };
@@ -223,7 +225,13 @@ namespace ProceduralWorldGen.DualMesh
             return unityMesh;
         }
 
-        private static void AppendSpherePolygonFan(
+        /// <summary>
+        /// Fans an interior Voronoi cell on the 3D sphere from its exact spherical site center
+        /// out to each perimeter vertex, preserving smooth spherical curvature and preventing
+        /// chord creases or non-convex folds near high latitudes.
+        /// </summary>
+        private static void AppendSphereInteriorCellFan(
+            Point2D site,
             Span<Point2D> poly,
             int count,
             double worldW,
@@ -234,7 +242,15 @@ namespace ProceduralWorldGen.DualMesh
             List<Vector2> uvs,
             List<int> indices)
         {
-            int baseVert = vertices.Count;
+            if (count < 3) return;
+
+            int centerIdx = vertices.Count;
+            MapProjection.MapToSphere(site.X, site.Y, worldW, worldH, radius, out double cx, out double cy, out double cz);
+            Vector3 vCenter = new Vector3((float)cx, (float)cy, (float)cz);
+            vertices.Add(vCenter);
+            uvs.Add(uv);
+
+            int ringStart = vertices.Count;
             for (int i = 0; i < count; i++)
             {
                 MapProjection.MapToSphere(poly[i].X, poly[i].Y, worldW, worldH, radius, out double sx, out double sy, out double sz);
@@ -242,66 +258,72 @@ namespace ProceduralWorldGen.DualMesh
                 uvs.Add(uv);
             }
 
-            Vector3 v0 = vertices[baseVert];
-            for (int j = 1; j < count - 1; j++)
+            for (int i = 0; i < count; i++)
             {
-                Vector3 v1 = vertices[baseVert + j + 1];
-                Vector3 v2 = vertices[baseVert + j];
-                Vector3 n = Vector3.Cross(v1 - v0, v2 - v0);
-                Vector3 centroid = v0 + v1 + v2;
-                if (Vector3.Dot(n, centroid) >= 0f)
-                {
-                    indices.Add(baseVert);
-                    indices.Add(baseVert + j + 1);
-                    indices.Add(baseVert + j);
-                }
-                else
-                {
-                    indices.Add(baseVert);
-                    indices.Add(baseVert + j);
-                    indices.Add(baseVert + j + 1);
-                }
+                int i0 = ringStart + i;
+                int i1 = ringStart + ((i + 1) % count);
+                AddOutwardSphereTriangle(centerIdx, i1, i0, vertices, indices);
             }
         }
 
-        private static void AppendPolarCap(
-            DualMesh mesh, bool isNorth, float radius, int texW, int texH,
-            List<Vector3> vertices, List<Vector2> uvs, List<int> indices)
+        /// <summary>
+        /// Closes an open North or South polar boundary Voronoi cell cleanly to the exact
+        /// geographic pole (0, ±radius, 0). Adjacent polar cells share exact meridian edges
+        /// to the pole vertex-for-vertex, yielding a watertight sphere with zero crimping,
+        /// zero gaps, and zero overlapping polar cap geometry.
+        /// </summary>
+        private static void AppendSpherePolarBoundaryFan(
+            Span<Point2D> poly,
+            int count,
+            double worldW,
+            double worldH,
+            float radius,
+            bool isNorth,
+            Vector2 uv,
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> indices)
         {
-            double yProbe = isNorth ? mesh.WorldHeight * 0.995 : mesh.WorldHeight * 0.005;
-            int poleCell = mesh.FindNearestCell(new Point2D(mesh.WorldWidth * 0.5, yProbe));
-            if (poleCell < 0) poleCell = 0;
+            if (count < 2) return;
 
-            Vector2 uv = new Vector2(((poleCell % texW) + 0.5f) / texW, ((poleCell / texW) + 0.5f) / texH);
-            const int segs = 24;
-            float sign = isNorth ? 1f : -1f;
-            float lat = sign * (Mathf.PI * 0.5f - 0.045f);
-            float rRing = radius * Mathf.Cos(lat);
-            float yRing = radius * Mathf.Sin(lat);
-
-            int centerIdx = vertices.Count;
-            vertices.Add(new Vector3(0f, sign * radius, 0f));
+            int poleIdx = vertices.Count;
+            vertices.Add(new Vector3(0f, isNorth ? radius : -radius, 0f));
             uvs.Add(uv);
 
-            for (int i = 0; i < segs; i++)
+            int ringStart = vertices.Count;
+            for (int i = 0; i < count; i++)
             {
-                float a = (i / (float)segs) * Mathf.PI * 2f;
-                vertices.Add(new Vector3(rRing * Mathf.Sin(a), yRing, -rRing * Mathf.Cos(a)));
+                MapProjection.MapToSphere(poly[i].X, poly[i].Y, worldW, worldH, radius, out double sx, out double sy, out double sz);
+                vertices.Add(new Vector3((float)sx, (float)sy, (float)sz));
                 uvs.Add(uv);
             }
 
-            for (int i = 0; i < segs; i++)
+            for (int i = 0; i < count - 1; i++)
             {
-                int i0 = centerIdx + 1 + i;
-                int i1 = centerIdx + 1 + ((i + 1) % segs);
-                if (isNorth)
-                {
-                    indices.Add(centerIdx); indices.Add(i1); indices.Add(i0);
-                }
-                else
-                {
-                    indices.Add(centerIdx); indices.Add(i0); indices.Add(i1);
-                }
+                AddOutwardSphereTriangle(poleIdx, ringStart + i + 1, ringStart + i, vertices, indices);
+            }
+        }
+
+        private static void AddOutwardSphereTriangle(int a, int b, int c, List<Vector3> vertices, List<int> indices)
+        {
+            Vector3 va = vertices[a];
+            Vector3 vb = vertices[b];
+            Vector3 vc = vertices[c];
+            Vector3 n = Vector3.Cross(vb - va, vc - va);
+            if (n.sqrMagnitude < 1e-12f) return;
+
+            Vector3 centroid = va + vb + vc;
+            if (Vector3.Dot(n, centroid) >= 0f)
+            {
+                indices.Add(a);
+                indices.Add(b);
+                indices.Add(c);
+            }
+            else
+            {
+                indices.Add(a);
+                indices.Add(c);
+                indices.Add(b);
             }
         }
 

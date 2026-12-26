@@ -458,6 +458,75 @@ namespace ProceduralWorldGen.DualMesh.Tests
         }
 
         [Test]
+        public void Globe3D_PolarBoundaryClosure_ProducesWatertightSphereAreaWithoutCrimping()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            DualMesh mesh = TectonicLandmassGenerator.BuildMesh(config, new DelaunatorTriangulator());
+
+            const double r = 12.0;
+            double totalArea = 0.0;
+            int polarCellsClosed = 0;
+            int polarCount2Cells = 0;
+            Span<Point2D> poly = stackalloc Point2D[64];
+
+            for (int c = 0; c < mesh.NumCells; c++)
+            {
+                int count = mesh.GetCellPolygon(c, poly);
+                if (count > poly.Length) continue;
+
+                if (mesh.CellIsBoundary[c])
+                {
+                    if (count < 2) continue;
+                    polarCellsClosed++;
+                    if (count == 2) polarCount2Cells++;
+
+                    double py = mesh.CellSites[c].Y > mesh.WorldHeight * 0.5 ? r : -r;
+                    for (int i = 0; i < count - 1; i++)
+                    {
+                        MapProjection.MapToSphere(poly[i].X, poly[i].Y, mesh.WorldWidth, mesh.WorldHeight, r, out double ax, out double ay, out double az);
+                        MapProjection.MapToSphere(poly[i + 1].X, poly[i + 1].Y, mesh.WorldWidth, mesh.WorldHeight, r, out double bx, out double by, out double bz);
+                        totalArea += TriArea3D(0.0, py, 0.0, ax, ay, az, bx, by, bz);
+                    }
+                }
+                else
+                {
+                    if (count < 3) continue;
+                    MapProjection.MapToSphere(mesh.CellSites[c].X, mesh.CellSites[c].Y, mesh.WorldWidth, mesh.WorldHeight, r, out double cx, out double cy, out double cz);
+                    for (int i = 0; i < count; i++)
+                    {
+                        Point2D p0 = poly[i];
+                        Point2D p1 = poly[(i + 1) % count];
+                        MapProjection.MapToSphere(p0.X, p0.Y, mesh.WorldWidth, mesh.WorldHeight, r, out double ax, out double ay, out double az);
+                        MapProjection.MapToSphere(p1.X, p1.Y, mesh.WorldWidth, mesh.WorldHeight, r, out double bx, out double by, out double bz);
+                        totalArea += TriArea3D(cx, cy, cz, ax, ay, az, bx, by, bz);
+                    }
+                }
+            }
+
+            double exactSphereArea = 4.0 * Math.PI * r * r;
+            double ratio = totalArea / exactSphereArea;
+            Assert.That(polarCellsClosed, Is.GreaterThan(100), "Expected North & South polar rim cells to be cleanly closed.");
+            Assert.That(ratio, Is.GreaterThan(0.995), $"Expected watertight sphere surface area (~1.000), got {ratio:F5}");
+            Assert.That(ratio, Is.LessThan(1.005), $"Expected watertight sphere surface area (~1.000), got {ratio:F5}");
+            TestContext.WriteLine(
+                $"[Globe3D Poles] ClosedPolarCells={polarCellsClosed} (count2={polarCount2Cells}), " +
+                $"Area={totalArea:F2} / Exact={exactSphereArea:F2} (ratio={ratio:F5})");
+        }
+
+        private static double TriArea3D(
+            double x0, double y0, double z0,
+            double x1, double y1, double z1,
+            double x2, double y2, double z2)
+        {
+            double ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+            double vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+            double cx = uy * vz - uz * vy;
+            double cy = uz * vx - ux * vz;
+            double cz = ux * vy - uy * vx;
+            return 0.5 * Math.Sqrt(cx * cx + cy * cy + cz * cz);
+        }
+
+        [Test]
         public void Benchmark_FullEndToEndWorldGenerationScale()
         {
             int[] sizes = { 10000, 50000, 100000 };
