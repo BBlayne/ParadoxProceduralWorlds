@@ -214,11 +214,20 @@ public class WorldMapLabelManager : MonoBehaviour
         bool isGlobe = wg.ProjectionMode == MapProjectionMode.Globe3D;
         Vector3 camPos = _camera.transform.position;
 
-        // Tier visibility thresholds & minimum screen-space declutter radius
-        bool showCapitals = zoom01 >= 0.14f;
+        // Tier visibility: strictly gate political/realm labels to political map modes (or when borders are explicitly enabled),
+        // keeping physical geography modes clean (showing only geographic features like Strategic Straits).
+        bool inPoliticalView = wg.MapViewMode == EMapViewMode.Realms ||
+                               wg.MapViewMode == EMapViewMode.Provinces ||
+                               wg.MapViewMode == EMapViewMode.States ||
+                               wg.MapViewMode == EMapViewMode.Regions ||
+                               wg.OverlayOptions.ShowPoliticalBorders;
+
+        bool showRealms = (wg.MapViewMode == EMapViewMode.Realms || wg.OverlayOptions.ShowPoliticalBorders) &&
+                          wg.CurrentWorld.worldData.NumRealms > 0;
+        bool showCapitals = showRealms && zoom01 >= 0.14f;
         bool showStraits = wg.OverlayOptions.ShowStraits && zoom01 >= 0.12f;
-        bool showRegions = zoom01 >= 0.24f && zoom01 <= 0.65f;
-        bool showProvinces = zoom01 >= 0.42f;
+        bool showRegions = inPoliticalView && zoom01 >= 0.24f && zoom01 <= 0.65f;
+        bool showProvinces = (wg.MapViewMode == EMapViewMode.Provinces || wg.OverlayOptions.ShowPoliticalBorders) && zoom01 >= 0.42f;
 
         float screenW = Screen.width;
         float screenH = Screen.height;
@@ -240,6 +249,7 @@ public class WorldMapLabelManager : MonoBehaviour
             switch (e.Tier)
             {
                 case LabelTier.Realm:
+                    if (!showRealms) continue;
                     alpha = zoom01 > 0.72f ? Mathf.Lerp(1f, 0.35f, (zoom01 - 0.72f) / 0.28f) : 1f;
                     minSepPx = 95f;
                     break;

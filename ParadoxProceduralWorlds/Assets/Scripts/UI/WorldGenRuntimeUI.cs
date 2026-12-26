@@ -323,9 +323,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
                 _provincesValueText.text = $"{snapped}";
             });
 
-        // Guns, Germs, & Steel Civilizations slider
+        // Civilizations slider (default 0 = pure physical geography; opt-in when exploring realms)
         (_realmsSlider, _realmsValueText) = CreateLabeledSlider(
-            _settingsBody.transform, "Civilizations", 0f, 36f, 16f, wholeNumbers: true,
+            _settingsBody.transform, "Civilizations (Optional)", 0f, 36f, 0f, wholeNumbers: true,
             val => _realmsValueText.text = $"{Mathf.RoundToInt(val)}");
 
         _toggleFantasyOres = CreateToggle(_settingsBody.transform, "Include Fantasy Ores (Mithril / StarMetal)", false, null);
@@ -635,7 +635,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
                 politicalLines += $"Realm: <b><color={rCol}>{realm.Name}{capStar}</color></b> ({realm.ProvinceCount} provs)\n" +
                                   $"Cradle: <color=#C8D6E8>{realm.CradleSummary}</color>\n";
             }
-            else if (!prov.IsSeaZone && !prov.IsLake)
+            else if (data.NumRealms > 0 && !prov.IsSeaZone && !prov.IsLake)
             {
                 politicalLines += "Realm: <color=#9AA6B8>Uncolonized Frontier</color>\n";
             }

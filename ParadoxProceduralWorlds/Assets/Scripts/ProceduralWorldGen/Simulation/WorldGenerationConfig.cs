@@ -120,7 +120,7 @@ namespace ProceduralWorldGen.Simulation
                 ImpactCraterFrequency = 0.55f,
                 IncludeFantasyResources = false,
                 TargetLandProvinces = 320,
-                NumCivilizations = 16
+                NumCivilizations = 0
             };
 
             switch (preset)

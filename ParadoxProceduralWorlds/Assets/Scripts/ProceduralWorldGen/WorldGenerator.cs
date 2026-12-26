@@ -182,7 +182,7 @@ public partial class WorldGenerator : MonoBehaviour
 	[Range(80, 1200)]
 	public int TargetLandProvinces = 320;
 	[Range(0, 40)]
-	public int NumCivilizations = 16;
+	public int NumCivilizations = 0;
 	public bool ShowLiveGenerationStages = true;
 	public bool bIsRandomFloodFill = false;
 	public bool bOutputDebugMaps = false;
@@ -474,8 +474,11 @@ public partial class WorldGenerator : MonoBehaviour
 		_vectorMapRenderer.SetOverlays(worldData, new MapOverlayOptions { ShowMicroIslands = true, ShowRivers = true });
 		yield return WaitBriefStagePreview(0.09f);
 
-		// Stage 8: Natural-Border Provinces -> States -> Regions & Guns, Germs, & Steel Realms
-		WorldEvents.BroadcastWorldGenerationProgress(0.95f, "Stage 8/8 — Provinces & Realms", $"Consolidating {config.TargetLandProvinces} provinces & seeding {config.NumCivilizations} civilization cradles...");
+		// Stage 8: Natural-Border Provinces, States, Regions & Strategic Maritime Straits
+		string stage8Desc = config.NumCivilizations > 0
+			? $"Consolidating {config.TargetLandProvinces} provinces, straits & {config.NumCivilizations} realms..."
+			: $"Consolidating {config.TargetLandProvinces} natural provinces & detecting maritime straits...";
+		WorldEvents.BroadcastWorldGenerationProgress(0.95f, "Stage 8/8 — Provinces & Straits", stage8Desc);
 		var tPol = Task.Run(() => TectonicLandmassGenerator.RunProvincesAndRealmsStage(worldData));
 		while (!tPol.IsCompleted) yield return null;
 		if (tPol.IsFaulted) { Debug.LogException(tPol.Exception); IsGenerating = false; yield break; }
