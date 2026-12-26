@@ -37,7 +37,10 @@ namespace ProceduralWorldGen.Simulation
         /// <summary>Continuous snow / ice cover [0..1] (combining polar ice sheets and high alpine snowline).</summary>
         public float[] SnowCover { get; }
 
-        /// <summary>Nearest DualMesh cell ID at each pixel (for clicking/picking &amp; biome color lookup).</summary>
+        /// <summary>Continuous wetland / marsh saturation [0..1] for floodplain deltas and bogs.</summary>
+        public float[] Wetland { get; }
+
+        /// <summary>Nearest DualMesh cell ID at each pixel (for clicking/picking &amp; categorical layer lookup).</summary>
         public int[] NearestCellId { get; }
 
         public RegionalHeightfieldData(
@@ -64,6 +67,7 @@ namespace ProceduralWorldGen.Simulation
             Moisture = new float[count];
             Temperature = new float[count];
             SnowCover = new float[count];
+            Wetland = new float[count];
             NearestCellId = new int[count];
         }
     }
@@ -185,6 +189,9 @@ namespace ProceduralWorldGen.Simulation
                     float moist = wA * data.CellMoisture[bestA] + wB * data.CellMoisture[bestB] + wC * data.CellMoisture[bestC];
                     float temp = wA * data.CellTemperature[bestA] + wB * data.CellTemperature[bestB] + wC * data.CellTemperature[bestC];
                     float ice = wA * data.CellModernIce[bestA] + wB * data.CellModernIce[bestB] + wC * data.CellModernIce[bestC];
+                    float wet = data.CellWetlandIntensity != null
+                        ? (wA * data.CellWetlandIntensity[bestA] + wB * data.CellWetlandIntensity[bestB] + wC * data.CellWetlandIntensity[bestC])
+                        : 0f;
 
                     // Mark lakes cleanly in RiverMask
                     float lakeVal = (data.CellIsLake[bestA] ? wA : 0f) +
@@ -195,8 +202,8 @@ namespace ProceduralWorldGen.Simulation
                     float snow = ice;
                     if (h > 0.02f)
                     {
-                        float snowLine = 0.36f + temp * 0.44f;
-                        float altSnow = Clamp01((h - snowLine) / 0.18f);
+                        float snowLine = 0.42f + temp * 0.42f;
+                        float altSnow = Clamp01((h - snowLine) / 0.16f);
                         if (altSnow > snow) snow = altSnow;
                     }
 
@@ -204,6 +211,7 @@ namespace ProceduralWorldGen.Simulation
                     patch.Moisture[idx] = Clamp01(moist);
                     patch.Temperature[idx] = Clamp01(temp);
                     patch.SnowCover[idx] = Clamp01(snow);
+                    patch.Wetland[idx] = Clamp01(wet);
                     patch.RiverMask[idx] = Clamp01(lakeVal * 1.25f);
                 }
             }

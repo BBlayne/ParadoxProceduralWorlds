@@ -16,7 +16,7 @@ using UnityEngine.Rendering;
 public class RegionalMapPreviewController : MonoBehaviour
 {
     private const float TerrainWorldSize = 24f;
-    private const int MeshGridResolution = 220;
+    private const int MeshGridResolution = 256;
     private const int SampleTextureResolution = 256;
 
     public bool IsActive { get; private set; }
@@ -267,45 +267,121 @@ public class RegionalMapPreviewController : MonoBehaviour
             };
         }
 
-        // Always allow viewing polar cell colors in Regional Preview (never mask them out as flat white caps!)
-        Color32[] palette = WorldMapOverlayRenderer.BuildCellPalette(data, viewMode, hidePolarCaps: false);
         var pixels = new Color32[res * res];
-        for (int i = 0; i < res * res; i++)
-        {
-            int c = patch.NearestCellId[i];
-            pixels[i] = (c >= 0 && c < palette.Length) ? palette[c] : new Color32(40, 80, 120, 255);
-        }
+        bool useContinuousPhysical = (viewMode == EMapViewMode.Biomes || viewMode == EMapViewMode.TerrainRelief);
 
-        // Gentle 1-pass 3x3 box blur on biome albedo so transitions across Voronoi cell edges look organic in 3D
-        var smoothPx = new Color32[res * res];
-        for (int y = 0; y < res; y++)
+        if (useContinuousPhysical)
         {
-            int ym = y > 0 ? y - 1 : 0;
-            int yp = y < res - 1 ? y + 1 : res - 1;
-            for (int x = 0; x < res; x++)
+            // Synthesize silky-smooth, UNLIT physical albedo directly from barycentric (Height, Moisture, Temp, Snow, Wetland)!
+            // Eliminates Voronoi hexagon blocks, double hillshading, and cross-coastline color bleeding completely.
+            bool reliefMode = viewMode == EMapViewMode.TerrainRelief;
+            for (int i = 0; i < res * res; i++)
             {
-                int xm = x > 0 ? x - 1 : 0;
-                int xp = x < res - 1 ? x + 1 : res - 1;
-                Color32 c00 = pixels[ym * res + xm];
-                Color32 c10 = pixels[ym * res + x];
-                Color32 c20 = pixels[ym * res + xp];
-                Color32 c01 = pixels[y * res + xm];
-                Color32 c11 = pixels[y * res + x];
-                Color32 c21 = pixels[y * res + xp];
-                Color32 c02 = pixels[yp * res + xm];
-                Color32 c12 = pixels[yp * res + x];
-                Color32 c22 = pixels[yp * res + xp];
+                float h = patch.Height[i];
+                float m = patch.Moisture[i];
+                float t = patch.Temperature[i];
+                float snow = patch.SnowCover[i];
+                float wet = patch.Wetland[i];
 
-                int r = (c00.r + c10.r + c20.r + c01.r + c11.r * 2 + c21.r + c02.r + c12.r + c22.r) / 10;
-                int g = (c00.g + c10.g + c20.g + c01.g + c11.g * 2 + c21.g + c02.g + c12.g + c22.g) / 10;
-                int b = (c00.b + c10.b + c20.b + c01.b + c11.b * 2 + c21.b + c02.b + c12.b + c22.b) / 10;
-                smoothPx[y * res + x] = new Color32((byte)r, (byte)g, (byte)b, 255);
+                Color col = reliefMode
+                    ? EvalSmoothReliefColor(h, snow)
+                    : EvalSmoothBiomeColor(h, m, t, snow, wet);
+
+                pixels[i] = (Color32)col;
+            }
+        }
+        else
+        {
+            // Categorical / thematic layer (Provinces, States, Regions, Tectonic Plates, Soil, Rainfall, etc.)
+            // Mask strictly so ocean cell colors never bleed across the coastline onto emergent land!
+            Color32[] palette = WorldMapOverlayRenderer.BuildCellPalette(data, viewMode, hidePolarCaps: false);
+            for (int i = 0; i < res * res; i++)
+            {
+                int c = patch.NearestCellId[i];
+                bool isLandPx = patch.Height[i] >= 0f;
+                if (c >= 0 && c < palette.Length && data.CellIsLand[c] == isLandPx)
+                {
+                    pixels[i] = palette[c];
+                }
+                else
+                {
+                    pixels[i] = isLandPx ? (Color32)EvalSmoothBiomeColor(patch.Height[i], patch.Moisture[i], patch.Temperature[i], patch.SnowCover[i], patch.Wetland[i])
+                                         : new Color32(28, 74, 122, 255);
+                }
             }
         }
 
-        _biomeTex.SetPixels32(smoothPx);
+        _biomeTex.SetPixels32(pixels);
         _biomeTex.Apply(false, false);
         _erosionMaterial.SetTexture("_BiomeTex", _biomeTex);
+    }
+
+    private static Color EvalSmoothReliefColor(float h, float snow)
+    {
+        // Classic unlit hypsometric tint (coast lowlands -> green plains -> ochre hills -> umber highlands -> alpine peaks)
+        Color cLow = new Color(0.24f, 0.50f, 0.26f);
+        Color cMid = new Color(0.45f, 0.62f, 0.30f);
+        Color cHill = new Color(0.72f, 0.66f, 0.42f);
+        Color cHigh = new Color(0.58f, 0.44f, 0.32f);
+        Color cPeak = new Color(0.84f, 0.84f, 0.86f);
+
+        float e = Mathf.Clamp01(h);
+        Color col;
+        if (e < 0.16f) col = Color.Lerp(cLow, cMid, e / 0.16f);
+        else if (e < 0.38f) col = Color.Lerp(cMid, cHill, (e - 0.16f) / 0.22f);
+        else if (e < 0.68f) col = Color.Lerp(cHill, cHigh, (e - 0.38f) / 0.30f);
+        else col = Color.Lerp(cHigh, cPeak, (e - 0.68f) / 0.32f);
+
+        return Color.Lerp(col, new Color(0.93f, 0.96f, 0.99f), Mathf.Clamp01(snow * 0.85f));
+    }
+
+    private static Color EvalSmoothBiomeColor(float h, float moisture, float temp, float snow, float wetland)
+    {
+        // Smooth Whittaker biome color blending (zero Voronoi stair-stepping, rich natural satellite/atlas palette)
+        // Cold band (temp ~ 0.0 -> 0.35): tundra -> boreal forest
+        Color coldDry = new Color(0.58f, 0.56f, 0.48f);   // Cold tundra / steppe
+        Color coldWet = new Color(0.21f, 0.36f, 0.27f);   // Boreal taiga
+        Color coldCol = Color.Lerp(coldDry, coldWet, Mathf.SmoothStep(0.18f, 0.62f, moisture));
+
+        // Temperate band (temp ~ 0.35 -> 0.70): arid steppe -> grassland -> temperate forest -> rainforest
+        Color tempArid = new Color(0.76f, 0.68f, 0.46f);  // Steppe / semi-arid
+        Color tempGrass = new Color(0.46f, 0.61f, 0.31f); // Temperate grassland
+        Color tempForest = new Color(0.24f, 0.48f, 0.24f);// Temperate forest
+        Color tempRain = new Color(0.16f, 0.40f, 0.24f);  // Temperate rainforest
+        Color tempCol;
+        if (moisture < 0.28f) tempCol = Color.Lerp(tempArid, tempGrass, moisture / 0.28f);
+        else if (moisture < 0.62f) tempCol = Color.Lerp(tempGrass, tempForest, (moisture - 0.28f) / 0.34f);
+        else tempCol = Color.Lerp(tempForest, tempRain, (moisture - 0.62f) / 0.38f);
+
+        // Warm / Tropical band (temp ~ 0.70 -> 1.0): desert -> savanna -> tropical dry -> tropical rainforest
+        Color warmDesert = new Color(0.84f, 0.75f, 0.52f);// Sahara/Arabia sand
+        Color warmSavanna = new Color(0.64f, 0.63f, 0.31f);// Savanna
+        Color warmJungle = new Color(0.13f, 0.38f, 0.17f); // Tropical rainforest
+        Color warmCol;
+        if (moisture < 0.24f) warmCol = Color.Lerp(warmDesert, warmSavanna, moisture / 0.24f);
+        else warmCol = Color.Lerp(warmSavanna, warmJungle, Mathf.Clamp01((moisture - 0.24f) / 0.52f));
+
+        Color col;
+        if (temp < 0.45f)
+            col = Color.Lerp(coldCol, tempCol, Mathf.SmoothStep(0.14f, 0.45f, temp));
+        else
+            col = Color.Lerp(tempCol, warmCol, Mathf.SmoothStep(0.45f, 0.80f, temp));
+
+        // Subtle warm coastal beach sand strip right near sea level on non-frozen coasts
+        float beach = (1f - Mathf.SmoothStep(0.005f, 0.042f, h)) * Mathf.SmoothStep(0.18f, 0.42f, temp);
+        col = Color.Lerp(col, new Color(0.76f, 0.71f, 0.54f), beach * 0.42f);
+
+        // Emergent floodplain wetlands / marshes
+        if (wetland > 0.05f)
+            col = Color.Lerp(col, new Color(0.24f, 0.42f, 0.33f), Mathf.Clamp01(wetland * 0.65f));
+
+        // Subtle alpine rock undertone above treeline
+        float alpine = Mathf.SmoothStep(0.48f, 0.82f, h);
+        col = Color.Lerp(col, new Color(0.44f, 0.42f, 0.39f), alpine * 0.55f);
+
+        // Polar ice sheets & high snowline
+        col = Color.Lerp(col, new Color(0.92f, 0.95f, 0.98f), Mathf.SmoothStep(0.25f, 0.75f, snow));
+        return col;
     }
 
     private void ApplyMaterialProperties()
