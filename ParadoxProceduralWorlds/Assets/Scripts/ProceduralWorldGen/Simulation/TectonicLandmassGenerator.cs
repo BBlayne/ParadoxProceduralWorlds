@@ -1523,13 +1523,19 @@ namespace ProceduralWorldGen.Simulation
 
                     case PlateBoundaryType.DivergentRift:
                     {
-                        // Active continental rift (Red Sea / Gulf of California / East African Rift / Madagascar & NZ calving):
-                        // Subsidence is deep enough to genuinely split landmasses open into narrow rifted seas!
-                        float riftMag = Math.Max(0.62f, stress) * 0.86f;
-                        deltaA = -riftMag;
-                        deltaB = -riftMag;
-                        if (riftMag > riftAxisDepth[cA]) riftAxisDepth[cA] = riftMag;
-                        if (riftMag > riftAxisDepth[cB]) riftAxisDepth[cB] = riftMag;
+                        // Continental rift: forms a tectonic rift valley & rift lakes in thick continental interiors
+                        // (East African Rift / Baikal), and only deepens enough to calve off smaller outer flanks /
+                        // peninsulas or microplate edges (Madagascar / New Zealand / Baja) where crust is already thinner!
+                        deltaA = -stress * 0.36f;
+                        deltaB = -stress * 0.36f;
+
+                        float avgBase = 0.5f * (baseCrustField[cA] + baseCrustField[cB]);
+                        if (microInvolved || avgBase < 0.14f)
+                        {
+                            float marginalCalve = Math.Max(0.28f, stress * 0.42f) * (microInvolved ? 1.15f : 1.0f);
+                            if (marginalCalve > riftAxisDepth[cA]) riftAxisDepth[cA] = marginalCalve;
+                            if (marginalCalve > riftAxisDepth[cB]) riftAxisDepth[cB] = marginalCalve;
+                        }
                         break;
                     }
 
@@ -1593,19 +1599,19 @@ namespace ProceduralWorldGen.Simulation
                 Array.Copy(nextDelta, tectonicDelta, numCells);
             }
 
-            // Continental Rift Trough + Rift-Shoulder Escarpment Uplift (splits continents cleanly like Red Sea / Madagascar!)
+            // Narrow marginal rift calving trough (only seeded on thinner continental margins / microplates, never thick interiors)
             var riftDist = new int[numCells];
             for (int c = 0; c < numCells; c++) riftDist[c] = -1;
             var riftQ = new Queue<int>(256);
             for (int c = 0; c < numCells; c++)
             {
-                if (riftAxisDepth[c] > 0.15f)
+                if (riftAxisDepth[c] > 0.12f)
                 {
                     riftDist[c] = 0;
                     riftQ.Enqueue(c);
                 }
             }
-            int riftMaxRing = Math.Max(4, (int)Math.Round(Math.Sqrt(numCells / 10000.0) * 2.6));
+            int riftMaxRing = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 12000.0) * 1.6));
             int riftTroughRings = Math.Max(1, riftMaxRing / 2);
             while (riftQ.Count > 0)
             {
@@ -1729,20 +1735,19 @@ namespace ProceduralWorldGen.Simulation
                 float volcanicArcLift = arcSeeds[c] * 0.98f;
                 float ridgeIslandLift = ridgeIslandSeeds[c];
 
-                // Apply deep continental rift carving in the trough & modest escarpment uplift on the rift shoulders
+                // Apply narrow marginal rift calving only on thinner outer continental flanks (leaves major cratons intact!)
                 float riftEffect = 0f;
                 int rd = riftDist[c];
-                if (rd >= 0)
+                if (rd >= 0 && baseCrustField[c] < 0.17f)
                 {
                     if (rd <= riftTroughRings)
                     {
-                        float tNorm = 1.0f - (float)rd / (riftTroughRings + 0.8f);
-                        riftEffect = -riftAxisDepth[c] * (0.48f + 0.42f * tNorm);
+                        float tNorm = 1.0f - (float)rd / (riftTroughRings + 1.0f);
+                        riftEffect = -riftAxisDepth[c] * (0.28f + 0.34f * tNorm);
                     }
                     else if (data.CellCrustType[c] == CrustType.Continental)
                     {
-                        // Rift shoulder escarpment (Ethiopian Highlands / Red Sea hills)
-                        riftEffect = riftAxisDepth[c] * 0.24f;
+                        riftEffect = riftAxisDepth[c] * 0.12f;
                     }
                 }
 
