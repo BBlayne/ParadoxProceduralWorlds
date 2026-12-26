@@ -614,6 +614,48 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 $"[Polar Cordon 10k] CordonedCells={data.PolarCordonedCellCount}, ConsolidatedCapProvs={polarCapProvs}");
         }
 
+        [Test]
+        public void ContinentalRifts_StayTerrestrialInInteriors_AndNeverCarveAbyssalTrenches()
+        {
+            int[] seeds = { 42, 13724, 45545, 48123 };
+            int totalRiftEdges = 0;
+            int landRiftEdges = 0;
+            int abyssalRiftEdges = 0;
+            float worstRiftElev = 1.0f;
+
+            for (int i = 0; i < seeds.Length; i++)
+            {
+                var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: seeds[i], targetCells: 15000);
+                WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+                DualMesh mesh = data.Mesh;
+
+                for (int e = 0; e < mesh.NumEdges; e++)
+                {
+                    if (data.EdgePlateBoundary[e] != PlateBoundaryType.DivergentRift) continue;
+                    totalRiftEdges++;
+                    mesh.GetEdgeCells(e, out int cA, out int cB);
+                    float eMin = Math.Min(data.CellElevation[cA], data.CellElevation[cB]);
+                    if (eMin < worstRiftElev) worstRiftElev = eMin;
+                    if (data.CellIsLand[cA] || data.CellIsLand[cB])
+                        landRiftEdges++;
+                    else if (eMin < -0.58f)
+                        abyssalRiftEdges++;
+                }
+            }
+
+            Assert.That(totalRiftEdges, Is.GreaterThan(20), "Expected continental rift boundaries across EarthLike seeds.");
+            float landRatio = (float)landRiftEdges / totalRiftEdges;
+            float abyssalRatio = (float)abyssalRiftEdges / totalRiftEdges;
+            Assert.That(landRatio, Is.GreaterThan(0.35f),
+                "Most interior continental rifts should remain terrestrial valleys rather than flooding entire continents.");
+            Assert.That(abyssalRatio, Is.LessThan(0.05f),
+                "Continental rifts must not carve deep abyssal Mariana-trench canals across continents.");
+
+            TestContext.WriteLine(
+                $"[Continental Rifts 4x15k] TotalEdges={totalRiftEdges}, Land={landRiftEdges} ({landRatio:P0}), " +
+                $"Abyssal<-0.58={abyssalRiftEdges} ({abyssalRatio:P1}), WorstElev={worstRiftElev:F2}");
+        }
+
         private static double TriArea3D(
             double x0, double y0, double z0,
             double x1, double y1, double z1,

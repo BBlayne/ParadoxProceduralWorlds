@@ -1399,6 +1399,48 @@ namespace ProceduralWorldGen.Simulation
             int backArcSeed = data.Config.Seed + 24781;
             int ridgeIslandSeed = data.Config.Seed + 39113;
 
+            // Identify connected proto-continents & per-plate cell shares BEFORE boundary physics so continental
+            // rifts can distinguish bisecting a major continent (kept as terrestrial rift valley + rift lakes)
+            // from calving off a smaller outer flank/peninsula (< 22% of the continent, like Madagascar / Baja / NZ).
+            int numPlates = Math.Max(1, data.NumPlates);
+            var protoContId = new int[numCells];
+            var protoContSizes = new List<int> { 0 };
+            var protoQ = new Queue<int>(1024);
+            for (int c = 0; c < numCells; c++)
+            {
+                if (protoContId[c] != 0 || baseCrustField[c] < 0.03f) continue;
+                int cid = protoContSizes.Count;
+                int size = 0;
+                protoContId[c] = cid;
+                protoQ.Enqueue(c);
+                while (protoQ.Count > 0)
+                {
+                    int cur = protoQ.Dequeue();
+                    size++;
+                    int nc = mesh.GetCellNeighbors(cur, neighbors);
+                    int lim = Math.Min(nc, neighbors.Length);
+                    for (int i = 0; i < lim; i++)
+                    {
+                        int nb = neighbors[i];
+                        if (protoContId[nb] == 0 && baseCrustField[nb] >= 0.03f)
+                        {
+                            protoContId[nb] = cid;
+                            protoQ.Enqueue(nb);
+                        }
+                    }
+                }
+                protoContSizes.Add(size);
+            }
+
+            var protoContPlateCounts = new int[protoContSizes.Count * numPlates];
+            for (int c = 0; c < numCells; c++)
+            {
+                int cid = protoContId[c];
+                int pid = data.CellPlateId[c];
+                if (cid > 0 && pid >= 0 && pid < numPlates)
+                    protoContPlateCounts[cid * numPlates + pid]++;
+            }
+
             for (int edgeId = 0; edgeId < numEdges; edgeId++)
             {
                 PlateBoundaryType bType = data.EdgePlateBoundary[edgeId];
@@ -1523,18 +1565,44 @@ namespace ProceduralWorldGen.Simulation
 
                     case PlateBoundaryType.DivergentRift:
                     {
-                        // Continental rift: forms a tectonic rift valley & rift lakes in thick continental interiors
-                        // (East African Rift / Baikal), and only deepens enough to calve off smaller outer flanks /
-                        // peninsulas or microplate edges (Madagascar / New Zealand / Baja) where crust is already thinner!
-                        deltaA = -stress * 0.36f;
-                        deltaB = -stress * 0.36f;
-
-                        float avgBase = 0.5f * (baseCrustField[cA] + baseCrustField[cB]);
-                        if (microInvolved || avgBase < 0.14f)
+                        // Continental rift:
+                        // - Across a major continental interior (both sides >= 22% of the continent), form a gentle
+                        //   terrestrial rift valley & freshwater rift lakes (East African Rift / Baikal) WITHOUT flooding it.
+                        // - Only when a rift cuts across a smaller outer portion (< 22% of the continent) or coastal margin
+                        //   does it gently calve a narrow shallow rift sea (Red Sea / Mozambique Channel / Gulf of California).
+                        int contA = protoContId[cA];
+                        int contB = protoContId[cB];
+                        bool isSmallOuterPortion = false;
+                        if (contA > 0 && contA == contB)
                         {
-                            float marginalCalve = Math.Max(0.28f, stress * 0.42f) * (microInvolved ? 1.15f : 1.0f);
+                            int total = protoContSizes[contA];
+                            int sideA = (pA >= 0 && pA < numPlates) ? protoContPlateCounts[contA * numPlates + pA] : 0;
+                            int sideB = (pB >= 0 && pB < numPlates) ? protoContPlateCounts[contA * numPlates + pB] : 0;
+                            float smallerFrac = (float)Math.Min(sideA, sideB) / Math.Max(1, total);
+                            isSmallOuterPortion = smallerFrac < 0.22f;
+                        }
+                        else if (contA == 0 || contB == 0)
+                        {
+                            isSmallOuterPortion = true;
+                        }
+
+                        if (isSmallOuterPortion)
+                        {
+                            // Narrow shallow-sea calving along smaller continental flanks / peninsulas
+                            float sub = Math.Min(0.18f, stress * 0.14f);
+                            deltaA = -sub;
+                            deltaB = -sub;
+
+                            float marginalCalve = Math.Min(0.28f, Math.Max(0.16f, stress * 0.22f)) * (microInvolved ? 1.12f : 1.0f);
                             if (marginalCalve > riftAxisDepth[cA]) riftAxisDepth[cA] = marginalCalve;
                             if (marginalCalve > riftAxisDepth[cB]) riftAxisDepth[cB] = marginalCalve;
+                        }
+                        else
+                        {
+                            // Terrestrial continental rift valley (stays above sea level; Priority-Flood fills natural rift lakes)
+                            float valleyDip = Math.Min(0.10f, stress * 0.08f);
+                            deltaA = -valleyDip;
+                            deltaB = -valleyDip;
                         }
                         break;
                     }
@@ -1583,9 +1651,11 @@ namespace ProceduralWorldGen.Simulation
                 for (int c = 0; c < numCells; c++)
                 {
                     float cur = tectonicDelta[c];
-                    if (Math.Abs(cur) < 0.03f) continue;
+                    if (Math.Abs(cur) < 0.025f) continue;
 
-                    float propagated = cur * 0.65f;
+                    // Keep continental rift valleys crisp and narrow (0.42 decay) while mountain ranges stay broad (0.65)
+                    float decay = (cur < 0f && data.CellCrustType[c] == CrustType.Continental) ? 0.42f : 0.65f;
+                    float propagated = cur * decay;
                     int nCount = mesh.GetCellNeighbors(c, neighbors);
                     int limit = Math.Min(nCount, neighbors.Length);
                     for (int i = 0; i < limit; i++)
@@ -1599,7 +1669,7 @@ namespace ProceduralWorldGen.Simulation
                 Array.Copy(nextDelta, tectonicDelta, numCells);
             }
 
-            // Narrow marginal rift calving trough (only seeded on thinner continental margins / microplates, never thick interiors)
+            // Narrow shallow-sea calving trough (ONLY seeded where a rift splits off a smaller outer portion < 22% of a continent)
             var riftDist = new int[numCells];
             for (int c = 0; c < numCells; c++) riftDist[c] = -1;
             var riftQ = new Queue<int>(256);
@@ -1611,7 +1681,7 @@ namespace ProceduralWorldGen.Simulation
                     riftQ.Enqueue(c);
                 }
             }
-            int riftMaxRing = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 12000.0) * 1.6));
+            int riftMaxRing = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 20000.0) * 1.4));
             int riftTroughRings = Math.Max(1, riftMaxRing / 2);
             while (riftQ.Count > 0)
             {
@@ -1642,8 +1712,8 @@ namespace ProceduralWorldGen.Simulation
                     baQ.Enqueue(c);
                 }
             }
-            int baInnerRing = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 12000.0) * 1.4));
-            int baOuterRing = baInnerRing + Math.Max(3, (int)Math.Round(Math.Sqrt(numCells / 10000.0) * 2.2));
+            int baInnerRing = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 14000.0) * 1.3));
+            int baOuterRing = baInnerRing + Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 14000.0) * 1.5));
             while (baQ.Count > 0)
             {
                 int cur = baQ.Dequeue();
@@ -1735,31 +1805,32 @@ namespace ProceduralWorldGen.Simulation
                 float volcanicArcLift = arcSeeds[c] * 0.98f;
                 float ridgeIslandLift = ridgeIslandSeeds[c];
 
-                // Apply narrow marginal rift calving only on thinner outer continental flanks (leaves major cratons intact!)
+                // Apply narrow shallow-sea calving only where a rift splits off a smaller outer portion (< 22% of a continent)
                 float riftEffect = 0f;
                 int rd = riftDist[c];
-                if (rd >= 0 && baseCrustField[c] < 0.17f)
+                if (rd >= 0)
                 {
                     if (rd <= riftTroughRings)
                     {
                         float tNorm = 1.0f - (float)rd / (riftTroughRings + 1.0f);
-                        riftEffect = -riftAxisDepth[c] * (0.28f + 0.34f * tNorm);
+                        riftEffect = -riftAxisDepth[c] * (0.35f + 0.45f * tNorm);
                     }
                     else if (data.CellCrustType[c] == CrustType.Continental)
                     {
-                        riftEffect = riftAxisDepth[c] * 0.12f;
+                        riftEffect = riftAxisDepth[c] * 0.10f;
                     }
                 }
 
-                // Apply back-arc sea rifting behind rollback subduction arcs (detaching Japan/Philippines-like arcs from mainland!)
+                // Apply moderate marginal-sea back-arc rifting behind rollback subduction arcs (Sea of Japan / Okhotsk,
+                // restricted to thinner continental margins so it never gouges deep trenches into thick craton interiors)
                 float backArcEffect = 0f;
                 int bad = backArcDist[c];
-                if (bad >= baInnerRing && bad <= baOuterRing && data.CellCrustType[c] == CrustType.Continental)
+                if (bad >= baInnerRing && bad <= baOuterRing && data.CellCrustType[c] == CrustType.Continental && baseCrustField[c] < 0.18f)
                 {
                     float mid = 0.5f * (baInnerRing + baOuterRing);
                     float halfSpan = Math.Max(1.0f, 0.5f * (baOuterRing - baInnerRing) + 0.5f);
                     float bell = Math.Max(0f, 1.0f - Math.Abs(bad - mid) / halfSpan);
-                    backArcEffect = -backArcSeeds[c] * bell * 0.52f;
+                    backArcEffect = -backArcSeeds[c] * bell * 0.30f;
                 }
 
                 rawElev[c] = baseCrustField[c] + tectonicLift + volcanicArcLift + ridgeIslandLift +
