@@ -30,9 +30,12 @@ public enum EMapViewMode
 [Serializable]
 public struct MapOverlayOptions
 {
+    public bool ShowCoastlines;
     public bool ShowMicroIslands;
     public bool ShowRivers;
+    public bool ShowStraits;
     public bool ShowPoliticalBorders;
+    public bool ShowMapLabels;
     public bool ShowPlateBoundaries;
     public bool ShowPlateArrows;
     public bool ShowAncientSutures;
@@ -40,14 +43,18 @@ public struct MapOverlayOptions
     public bool ShowImpactCraters;
     public bool ShowVolcanoes;
     public bool ShowResources;
+    public bool ShowOceanCurrents;
     public bool ShowWindArrows;
     public bool ShowCellWireframe;
 
     public static MapOverlayOptions Default => new MapOverlayOptions
     {
+        ShowCoastlines = true,
         ShowMicroIslands = true,
         ShowRivers = true,
+        ShowStraits = true,
         ShowPoliticalBorders = false,
+        ShowMapLabels = true,
         ShowPlateBoundaries = true,
         ShowPlateArrows = true,
         ShowAncientSutures = true,
@@ -55,6 +62,7 @@ public struct MapOverlayOptions
         ShowImpactCraters = true,
         ShowVolcanoes = false,
         ShowResources = false,
+        ShowOceanCurrents = false,
         ShowWindArrows = false,
         ShowCellWireframe = false
     };

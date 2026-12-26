@@ -57,10 +57,14 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Text _realmsValueText;
     private Toggle _toggleFantasyOres;
     private InputField _seedInput;
+    private Dropdown _projectionDropdown;
     private Dropdown _viewModeDropdown;
+    private Toggle _toggleCoastlines;
     private Toggle _toggleMicroIslands;
     private Toggle _toggleRivers;
+    private Toggle _toggleStraits;
     private Toggle _togglePoliticalBorders;
+    private Toggle _toggleMapLabels;
     private Toggle _toggleBoundaries;
     private Toggle _toggleArrows;
     private Toggle _toggleAncient;
@@ -68,11 +72,13 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Toggle _toggleCraters;
     private Toggle _toggleVolcanoes;
     private Toggle _toggleResources;
+    private Toggle _toggleOceanCurrents;
     private Toggle _toggleWinds;
     private Toggle _toggleWireframe;
     private Text _statsText;
 
     private BeaverLoadingOverlay _loadingOverlay;
+    private WorldMapLabelManager _labelManager;
 
     // Right cell debug inspector controls
     private GameObject _inspectorPanel;
@@ -124,6 +130,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         _loadingOverlay = gameObject.AddComponent<BeaverLoadingOverlay>();
         _loadingOverlay.BuildUI(_canvas.transform, _font);
+
+        _labelManager = gameObject.AddComponent<WorldMapLabelManager>();
+        _labelManager.Initialize(_canvas.transform, _font);
 
         SyncControlsFromWorldGenerator();
     }
@@ -340,8 +349,20 @@ public class WorldGenRuntimeUI : MonoBehaviour
         });
         CreateButton(actionRow.transform, "Screenshot", new Color(0.18f, 0.52f, 0.36f, 1.0f), 82f, 28f, OnScreenshotClicked);
 
-        // Base Map View Mode
-        CreateSectionHeader(_settingsBody.transform, "Map Layers & Overlays");
+        // Base Map View Mode & Projection Switcher
+        CreateSectionHeader(_settingsBody.transform, "Projection, Layers & Overlays");
+        _projectionDropdown = CreateLabeledDropdown(
+            _settingsBody.transform,
+            "Projection",
+            new[]
+            {
+                "Equirectangular (2D)",
+                "Equal Earth (Equal-Area)",
+                "Goode Homolosine (2D)",
+                "3D Interactive Globe"
+            },
+            OnProjectionChanged);
+
         _viewModeDropdown = CreateLabeledDropdown(
             _settingsBody.transform,
             "Base Layer",
@@ -368,9 +389,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
             OnViewModeChanged);
 
         // Stackable Overlay Toggles
+        _toggleCoastlines = CreateToggle(_settingsBody.transform, "Fractal Coastline Ink", true, OnOverlayToggleChanged);
         _toggleMicroIslands = CreateToggle(_settingsBody.transform, "Sub-Cell Archipelagos & Skerries", true, OnOverlayToggleChanged);
-        _toggleRivers = CreateToggle(_settingsBody.transform, "Rivers & Drainage Network", true, OnOverlayToggleChanged);
+        _toggleRivers = CreateToggle(_settingsBody.transform, "Winding Rivers & Drainage Network", true, OnOverlayToggleChanged);
+        _toggleStraits = CreateToggle(_settingsBody.transform, "Strategic Maritime Straits", true, OnOverlayToggleChanged);
         _togglePoliticalBorders = CreateToggle(_settingsBody.transform, "Political & Province Borders + Capitals", false, OnOverlayToggleChanged);
+        _toggleMapLabels = CreateToggle(_settingsBody.transform, "Atlas Map Labels (Zoom-Responsive)", true, OnOverlayToggleChanged);
         _toggleBoundaries = CreateToggle(_settingsBody.transform, "Tectonic Boundaries & Subduction Barbs", true, OnOverlayToggleChanged);
         _toggleArrows = CreateToggle(_settingsBody.transform, "Plate Direction Arrows (Euler Rotation)", true, OnOverlayToggleChanged);
         _toggleAncient = CreateToggle(_settingsBody.transform, "Ancient Orogeny Sutures (Cratons)", true, OnOverlayToggleChanged);
@@ -378,6 +402,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _toggleCraters = CreateToggle(_settingsBody.transform, "Meteoric Impact Crater Rings", true, OnOverlayToggleChanged);
         _toggleVolcanoes = CreateToggle(_settingsBody.transform, "Volcanoes, Calderas & Kimberlites", false, OnOverlayToggleChanged);
         _toggleResources = CreateToggle(_settingsBody.transform, "Resource & Fauna Deposit Icons", false, OnOverlayToggleChanged);
+        _toggleOceanCurrents = CreateToggle(_settingsBody.transform, "Ocean Currents (Warm / Cold Gyres)", false, OnOverlayToggleChanged);
         _toggleWinds = CreateToggle(_settingsBody.transform, "Prevailing Planetary Wind Belts", false, OnOverlayToggleChanged);
         _toggleWireframe = CreateToggle(_settingsBody.transform, "Voronoi Cell Wireframe", false, OnOverlayToggleChanged);
 
@@ -409,6 +434,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
             WorldMapOverlayRenderer.ColorHotspotPlume, "Hotspot Plume");
         AddLegendRow(box.transform, WorldMapOverlayRenderer.ColorRiver, "Voronoi Rivers",
             new Color32(72, 192, 255, 255), "Lakes & Glaciers");
+        AddLegendRow(box.transform, new Color32(255, 76, 68, 255), "Maritime Strait",
+            new Color32(255, 112, 58, 255), "Warm / Cold Current");
     }
 
     private void AddLegendRow(Transform parent, Color32 c1, string label1, Color32 c2, string label2)
@@ -614,13 +641,43 @@ public class WorldGenRuntimeUI : MonoBehaviour
             }
         }
 
+        string straitLine = null;
+        if (data.Straits != null && pid > 0)
+        {
+            for (int s = 0; s < data.Straits.Length; s++)
+            {
+                MaritimeStrait st = data.Straits[s];
+                if (st.CellA == cellId || st.CellB == cellId || st.ProvinceA == pid || st.ProvinceB == pid)
+                {
+                    int otherPid = st.ProvinceA == pid ? st.ProvinceB : st.ProvinceA;
+                    string otherName = (otherPid > 0 && otherPid <= data.NumProvinces) ? data.Provinces[otherPid - 1].Name : $"Prov #{otherPid}";
+                    straitLine = $"<b><color=#FF645C>{st.Name}</color></b> -> {otherName}";
+                    break;
+                }
+            }
+        }
+
+        string currentLine = null;
+        if (data.CellSeaTempAnomaly != null)
+        {
+            float anom = data.CellSeaTempAnomaly[cellId];
+            if (!data.CellIsLand[cellId] || Mathf.Abs(anom) > 0.01f)
+            {
+                string tag = anom > 0.015f ? "<color=#FF783A>Warm Current</color>"
+                    : (anom < -0.015f ? "<color=#48D4FF>Cold Upwelling</color>" : "Neutral Gyre");
+                currentLine = $"{tag} ({anom:+0.00;-0.00})";
+            }
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
         sb.AppendLine($"Surface: {surfaceText}  |  Crust: {data.CellCrustType[cellId]}");
         sb.AppendLine($"Biome: <b><color={biomeHex}>{biome}</color></b>  |  Landmass: {landmassLabel}");
         if (!string.IsNullOrEmpty(politicalLines)) sb.Append(politicalLines);
+        if (!string.IsNullOrEmpty(straitLine)) sb.AppendLine($"Strait: {straitLine}");
         sb.AppendLine($"Elevation: {data.CellElevation[cellId]:+0.00;-0.00} (Δ{data.CellErosionDelta[cellId]:+0.00;-0.00})  |  Coast: {data.CellCoastDistance[cellId]}");
         sb.AppendLine($"Climate: Temp {data.CellTemperature[cellId]:F2} | Rain {data.CellRainfall[cellId]:F2} | Moist {data.CellMoisture[cellId]:F2}");
+        if (!string.IsNullOrEmpty(currentLine)) sb.AppendLine($"Ocean Current: {currentLine}");
         sb.AppendLine($"Soil Fertility: <b>{soilLine}</b>");
         sb.AppendLine($"Resource: {depositLine}");
         sb.AppendLine($"Hydrology: River {(maxAdjacentRiverFlux > 0f ? $"<b><color=#2AA2FF>{maxAdjacentRiverFlux:F1}</color></b>" : "None")}  |  Basin #{data.CellWatershedId[cellId]}");
@@ -722,6 +779,15 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _suppressCallbacks = false;
     }
 
+    private void OnProjectionChanged(int index)
+    {
+        if (_suppressCallbacks) return;
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+
+        wg.SetProjectionMode((MapProjectionMode)index);
+    }
+
     private void OnViewModeChanged(int index)
     {
         if (_suppressCallbacks) return;
@@ -756,15 +822,20 @@ public class WorldGenRuntimeUI : MonoBehaviour
 
         wg.OverlayOptions = ReadOverlayOptionsFromUI();
         wg.RefreshOverlays();
+        if (_labelManager != null)
+            _labelManager.SetVisible(wg.OverlayOptions.ShowMapLabels);
     }
 
     private MapOverlayOptions ReadOverlayOptionsFromUI()
     {
         return new MapOverlayOptions
         {
+            ShowCoastlines = _toggleCoastlines.isOn,
             ShowMicroIslands = _toggleMicroIslands.isOn,
             ShowRivers = _toggleRivers.isOn,
+            ShowStraits = _toggleStraits.isOn,
             ShowPoliticalBorders = _togglePoliticalBorders.isOn,
+            ShowMapLabels = _toggleMapLabels.isOn,
             ShowPlateBoundaries = _toggleBoundaries.isOn,
             ShowPlateArrows = _toggleArrows.isOn,
             ShowAncientSutures = _toggleAncient.isOn,
@@ -772,6 +843,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
             ShowImpactCraters = _toggleCraters.isOn,
             ShowVolcanoes = _toggleVolcanoes.isOn,
             ShowResources = _toggleResources.isOn,
+            ShowOceanCurrents = _toggleOceanCurrents.isOn,
             ShowWindArrows = _toggleWinds.isOn,
             ShowCellWireframe = _toggleWireframe.isOn
         };
@@ -861,6 +933,12 @@ public class WorldGenRuntimeUI : MonoBehaviour
     {
         if (_loadingOverlay != null)
             _loadingOverlay.Hide();
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (_labelManager != null && wg != null && wg.CurrentWorld != null)
+        {
+            _labelManager.RebuildFromWorld(wg.CurrentWorld.worldData);
+            _labelManager.SetVisible(wg.OverlayOptions.ShowMapLabels);
+        }
         SyncControlsFromWorldGenerator();
     }
 
@@ -926,11 +1004,16 @@ public class WorldGenRuntimeUI : MonoBehaviour
         if (!string.IsNullOrEmpty(wg.SeedString))
             _seedInput.text = wg.SeedString;
 
+        _projectionDropdown.value = (int)wg.ProjectionMode;
+        _projectionDropdown.RefreshShownValue();
         _viewModeDropdown.value = (int)wg.MapViewMode;
         _viewModeDropdown.RefreshShownValue();
+        _toggleCoastlines.isOn = wg.OverlayOptions.ShowCoastlines;
         _toggleMicroIslands.isOn = wg.OverlayOptions.ShowMicroIslands;
         _toggleRivers.isOn = wg.OverlayOptions.ShowRivers;
+        _toggleStraits.isOn = wg.OverlayOptions.ShowStraits;
         _togglePoliticalBorders.isOn = wg.OverlayOptions.ShowPoliticalBorders;
+        _toggleMapLabels.isOn = wg.OverlayOptions.ShowMapLabels;
         _toggleBoundaries.isOn = wg.OverlayOptions.ShowPlateBoundaries;
         _toggleArrows.isOn = wg.OverlayOptions.ShowPlateArrows;
         _toggleAncient.isOn = wg.OverlayOptions.ShowAncientSutures;
@@ -938,8 +1021,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _toggleCraters.isOn = wg.OverlayOptions.ShowImpactCraters;
         _toggleVolcanoes.isOn = wg.OverlayOptions.ShowVolcanoes;
         _toggleResources.isOn = wg.OverlayOptions.ShowResources;
+        _toggleOceanCurrents.isOn = wg.OverlayOptions.ShowOceanCurrents;
         _toggleWinds.isOn = wg.OverlayOptions.ShowWindArrows;
         _toggleWireframe.isOn = wg.OverlayOptions.ShowCellWireframe;
+        if (_labelManager != null)
+            _labelManager.SetVisible(wg.OverlayOptions.ShowMapLabels);
         _suppressCallbacks = false;
 
         WorldMapData data = wg.CurrentWorld?.worldData;
@@ -947,7 +1033,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         {
             _statsText.text =
                 $"{data.NumCells:N0} cells | {wg.LastGenerationMs} ms | Land {data.ComputeActualLandFraction() * 100f:F1}%\n" +
-                $"Provs:{data.NumLandProvinces}+{data.NumSeaZones} | States:{data.NumStates} | Realms:{data.NumRealms}";
+                $"Provs:{data.NumLandProvinces}+{data.NumSeaZones} | Realms:{data.NumRealms} | Straits:{data.NumStraits}";
         }
     }
 

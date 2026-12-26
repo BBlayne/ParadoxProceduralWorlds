@@ -82,6 +82,10 @@ namespace ProceduralWorldGen.Simulation
             for (int c = 0; c < numCells; c++)
                 westToEastOrder[bucketCursor[cellBucket[c]]++] = c;
 
+            // 2b. Simulate Ocean Gyre Currents (Warm Western Boundary / Gulf Stream vs Cold Eastern Boundary / Humboldt)
+            //     and apply coastal thermal feedback BEFORE evaporation & rainfall advection!
+            ComputeOceanCurrentsAndThermalAnomaly(data, westToEastOrder, halfW, neighbors);
+
             // Scale per-hop flat-land decay by physical world distance so 10k, 50k, and 100k maps produce identical climates!
             double aspect = mesh.WorldWidth / Math.Max(1.0, mesh.WorldHeight);
             float gridCols = (float)Math.Sqrt(Math.Max(100.0, numCells * aspect));
@@ -92,9 +96,15 @@ namespace ProceduralWorldGen.Simulation
 
             for (int c = 0; c < numCells; c++)
             {
-                vapor[c] = !data.CellIsLand[c]
-                    ? (0.44f + 0.56f * data.CellTemperature[c])
-                    : 0.45f;
+                if (!data.CellIsLand[c])
+                {
+                    float sstBoost = data.CellSeaTempAnomaly[c] * 0.16f;
+                    vapor[c] = Clamp01(0.44f + 0.56f * data.CellTemperature[c] + sstBoost);
+                }
+                else
+                {
+                    vapor[c] = 0.45f;
+                }
             }
 
             const int totalSweeps = 8; // 4 full W->E + 4 full E->W passes -> multiple globe revolutions
@@ -151,8 +161,8 @@ namespace ProceduralWorldGen.Simulation
 
                     if (!data.CellIsLand[c])
                     {
-                        // Oceans continuously recharge atmospheric vapor proportional to sea surface temperature
-                        float oceanEvap = 0.44f + 0.56f * data.CellTemperature[c];
+                        // Oceans continuously recharge atmospheric vapor proportional to sea surface temperature + ocean current anomaly
+                        float oceanEvap = Clamp01(0.44f + 0.56f * data.CellTemperature[c] + data.CellSeaTempAnomaly[c] * 0.16f);
                         vapor[c] = incoming * 0.35f + oceanEvap * 0.65f;
                     }
                     else
@@ -232,6 +242,153 @@ namespace ProceduralWorldGen.Simulation
                 float rf = Clamp01((float)Math.Pow(Math.Max(0f, rawRain), 0.92));
                 data.CellRainfall[c] = rf;
                 data.CellMoisture[c] = rf;
+            }
+        }
+
+        /// <summary>
+        /// Simulates planetary ocean gyres (warm western-boundary Gulf Stream / Kuroshio currents sweeping
+        /// poleward &amp; eastward onto northwest coasts; cold eastern-boundary Humboldt / Benguela currents
+        /// sweeping equatorward along subtropical west coasts) and feeds thermal anomalies into coastal climates.
+        /// </summary>
+        private static void ComputeOceanCurrentsAndThermalAnomaly(
+            WorldMapData data,
+            int[] westToEastOrder,
+            double halfW,
+            Span<int> neighbors)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+
+            Array.Clear(data.CellCurrentX, 0, numCells);
+            Array.Clear(data.CellCurrentY, 0, numCells);
+            Array.Clear(data.CellSeaTempAnomaly, 0, numCells);
+
+            // Track proximity to western shore (east coast of a continent -> warm poleward boundary current!)
+            // and eastern shore (west coast of a continent -> cold equatorward boundary current!)
+            var warmProx = new float[numCells]; // strong just east of continents (western boundary of ocean basin)
+            var coldProx = new float[numCells]; // strong just west of continents (eastern boundary of ocean basin)
+
+            double aspect = mesh.WorldWidth / Math.Max(1.0, mesh.WorldHeight);
+            float gridCols = (float)Math.Sqrt(Math.Max(100.0, numCells * aspect));
+            float decay = 1.0f - Math.Min(0.18f, 12.0f / Math.Max(60.0f, gridCols));
+
+            // 2 sweeps W->E propagate western-boundary warmth eastward across gyres; 2 sweeps E->W propagate eastern-boundary cold westward
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < numCells; i++)
+                {
+                    int c = westToEastOrder[i];
+                    if (data.CellIsLand[c]) { warmProx[c] = 1.0f; continue; }
+
+                    Point2D pt = mesh.CellSites[c];
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int lim = Math.Min(nCount, neighbors.Length);
+                    float maxW = 0f;
+                    for (int k = 0; k < lim; k++)
+                    {
+                        int nb = neighbors[k];
+                        double dx = pt.X - mesh.CellSites[nb].X;
+                        if (mesh.IsCylindrical) { if (dx > halfW) dx -= mesh.WorldWidth; else if (dx < -halfW) dx += mesh.WorldWidth; }
+                        if (dx > 0.0 && warmProx[nb] > maxW) maxW = warmProx[nb];
+                    }
+                    warmProx[c] = Math.Max(warmProx[c], maxW * decay);
+                }
+
+                for (int i = numCells - 1; i >= 0; i--)
+                {
+                    int c = westToEastOrder[i];
+                    if (data.CellIsLand[c]) { coldProx[c] = 1.0f; continue; }
+
+                    Point2D pt = mesh.CellSites[c];
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int lim = Math.Min(nCount, neighbors.Length);
+                    float maxC = 0f;
+                    for (int k = 0; k < lim; k++)
+                    {
+                        int nb = neighbors[k];
+                        double dx = mesh.CellSites[nb].X - pt.X;
+                        if (mesh.IsCylindrical) { if (dx > halfW) dx -= mesh.WorldWidth; else if (dx < -halfW) dx += mesh.WorldWidth; }
+                        if (dx > 0.0 && coldProx[nb] > maxC) maxC = coldProx[nb];
+                    }
+                    coldProx[c] = Math.Max(coldProx[c], maxC * decay);
+                }
+            }
+
+            // Compute gyre flow vector & sea-surface temperature anomaly per ocean cell
+            for (int c = 0; c < numCells; c++)
+            {
+                if (data.CellIsLand[c]) continue;
+
+                float lat = data.CellLatitude[c];
+                float absLat = Math.Abs(lat);
+                float signLat = lat >= 0f ? 1f : -1f;
+
+                // Base wind-driven zonal drift: Westward near equator (<28 deg) & poles (>66 deg), Eastward in mid-latitudes (30..62 deg)
+                double zonal = -Math.Cos(absLat * 2.85 * Math.PI);
+                double meridional = 0.0;
+
+                float wBound = Clamp01((warmProx[c] - 0.15f) / 0.85f);
+                float cBound = Clamp01((coldProx[c] - 0.15f) / 0.85f);
+
+                // Subtropical gyre (10..56 deg): warm poleward flow on western ocean margin (Gulf Stream / Kuroshio),
+                // cold equatorward flow on eastern ocean margin (Humboldt / Benguela / California)!
+                float subGyre = (float)Math.Exp(-Math.Pow((absLat - 0.36) / 0.24, 2.0));
+                float driftBand = (float)Math.Exp(-Math.Pow((absLat - 0.56) / 0.16, 2.0)); // North Atlantic / Kuroshio warm eastward drift!
+
+                meridional += signLat * wBound * subGyre * 1.15;
+                meridional -= signLat * cBound * subGyre * 1.05;
+
+                double len = Math.Sqrt(zonal * zonal + meridional * meridional);
+                if (len > 1e-4)
+                {
+                    data.CellCurrentX[c] = (float)(zonal / len);
+                    data.CellCurrentY[c] = (float)(meridional / len);
+                }
+
+                // Warm anomaly: western boundary currents + mid-latitude eastward drift warming NW continental coasts (Europe!)
+                // Cold anomaly: eastern boundary upwelling currents cooling subtropical west coasts (Atacama / Namibia!)
+                float warmSignal = wBound * subGyre * 0.85f + driftBand * 0.55f * (1.0f - cBound * 0.35f);
+                float coldSignal = cBound * subGyre * 0.95f * (absLat < 0.48f ? 1.0f : 0.35f);
+                float anomaly = Math.Max(-1f, Math.Min(1f, warmSignal - coldSignal));
+                data.CellSeaTempAnomaly[c] = anomaly;
+            }
+
+            // Diffuse coastal sea-surface temperature anomaly 4 rings inland onto adjacent land cells!
+            int coastalRings = Math.Max(3, Math.Min(6, (int)Math.Round(Math.Sqrt(numCells / 12000.0) * 2.4)));
+            var nextAnom = new float[numCells];
+            Array.Copy(data.CellSeaTempAnomaly, nextAnom, numCells);
+
+            for (int pass = 0; pass < coastalRings; pass++)
+            {
+                for (int c = 0; c < numCells; c++)
+                {
+                    if (!data.CellIsLand[c]) continue;
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int lim = Math.Min(nCount, neighbors.Length);
+                    float sum = 0f;
+                    int cnt = 0;
+                    for (int k = 0; k < lim; k++)
+                    {
+                        float a = data.CellSeaTempAnomaly[neighbors[k]];
+                        if (Math.Abs(a) > 0.02f) { sum += a; cnt++; }
+                    }
+                    if (cnt > 0)
+                    {
+                        nextAnom[c] = (sum / cnt) * 0.72f;
+                    }
+                }
+                Array.Copy(nextAnom, data.CellSeaTempAnomaly, numCells);
+            }
+
+            // Apply ocean current warmth/cooling directly to CellTemperature (e.g. Gulf Stream warms NW Europe by +8..10%!)
+            for (int c = 0; c < numCells; c++)
+            {
+                float anom = data.CellSeaTempAnomaly[c];
+                if (Math.Abs(anom) > 0.01f)
+                {
+                    float shift = data.CellIsLand[c] ? anom * 0.085f : anom * 0.11f;
+                    data.CellTemperature[c] = Clamp01(data.CellTemperature[c] + shift);
+                }
             }
         }
 

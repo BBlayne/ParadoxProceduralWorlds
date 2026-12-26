@@ -5,14 +5,17 @@ using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
-/// 2D orthographic map camera controller.
-///
-/// Features:
-/// - Fits the entire map into view by default on Start and when requested (Space or Fit Map button)
-/// - Scrollwheel zooms smoothly in and out toward the mouse cursor
-/// - Left-click-and-hold (or middle-click) drag pans the map cleanly without triggering cell selection
-/// - WASD / Arrow key panning
-/// - Automatically ignores scroll/drag input when the cursor is over Play-Mode UI panels
+/// Dual-mode camera controller supporting:
+/// 1. 2D Orthographic Map Mode (Equirectangular, Equal Earth, Goode Homolosine):
+///    - Fits entire map into view by default (Space / Fit Map)
+///    - Scrollwheel zooms smoothly toward mouse cursor
+///    - Left-click-and-hold (or middle-click) drag pans cleanly without triggering cell selection
+///    - WASD / Arrow keys pan
+/// 2. 3D Interactive Globe Mode:
+///    - Perspective camera orbiting the planet centered at (0, 0, 0)
+///    - Left-click-and-hold (or middle-click) drag orbits smoothly in longitude & latitude
+///    - Scrollwheel zooms smoothly between orbital view and coastal close-up
+///    - WASD / Arrow keys rotate the globe; Space / Fit Map resets to prime meridian view
 /// </summary>
 [RequireComponent(typeof(Camera))]
 #if UNITY_6000_7_OR_NEWER
@@ -53,6 +56,18 @@ public partial class PlayerController : MonoBehaviour
     [Header("Hotkeys")]
     [SerializeField] private Key recenterKey = Key.Space;
 
+    // 3D Globe Orbit State
+    private bool _isGlobeMode;
+    private float _globeYawDeg = 0f;
+    private float _globePitchDeg = 12f;
+    private float _globeDistance = 30f;
+    private float _targetGlobeYawDeg;
+    private float _targetGlobePitchDeg = 12f;
+    private float _targetGlobeDistance = 30f;
+    private const float GlobeMinDist = 14.2f;
+    private const float GlobeDefaultDist = 30.0f;
+    private const float GlobeMaxDist = 52.0f;
+
     private bool _isRecentering;
     private Vector3 _recenterTarget;
     private float _targetZoom;
@@ -63,6 +78,28 @@ public partial class PlayerController : MonoBehaviour
     private Vector2 _mouseDownPos;
     private Vector2 _lastMousePos;
     private readonly List<RaycastResult> _uiRaycastResults = new List<RaycastResult>(16);
+
+    public bool IsGlobeMode => _isGlobeMode;
+
+    /// <summary>Normalized 0 (fully zoomed out) .. 1 (deeply zoomed in) factor used by atlas map labels.</summary>
+    public float NormalizedZoom01
+    {
+        get
+        {
+            if (m_MainCamera == null) return 0f;
+            if (_isGlobeMode)
+            {
+                return Mathf.Clamp01(Mathf.InverseLerp(GlobeDefaultDist * 1.15f, GlobeMinDist, _globeDistance));
+            }
+            float denom = Mathf.Max(0.01f, maxZoom - minZoom);
+            // Log-scaled zoom curve feels linear across exponential scroll steps
+            float cur = Mathf.Clamp(m_MainCamera.orthographicSize, minZoom, maxZoom);
+            float logMax = Mathf.Log(Mathf.Max(0.02f, maxZoom));
+            float logMin = Mathf.Log(Mathf.Max(0.01f, minZoom));
+            float logCur = Mathf.Log(Mathf.Max(0.01f, cur));
+            return Mathf.Clamp01((logMax - logCur) / Mathf.Max(0.01f, logMax - logMin));
+        }
+    }
 
     private void Reset()
     {
@@ -75,7 +112,6 @@ public partial class PlayerController : MonoBehaviour
             m_MainCamera = GetComponent<Camera>();
 
         m_MainCamera.orthographic = true;
-        // Disable edge pan by default so moving cursor to play-mode UI panels does not drift the map
         enableEdgePan = false;
     }
 
@@ -100,6 +136,40 @@ public partial class PlayerController : MonoBehaviour
         FitMapToView(instant: true);
     }
 
+    public void SetGlobeMode(bool isGlobe)
+    {
+        if (_isGlobeMode == isGlobe && m_MainCamera != null)
+            return;
+
+        _isGlobeMode = isGlobe;
+        _isRecentering = false;
+
+        if (m_MainCamera == null)
+            m_MainCamera = GetComponent<Camera>();
+
+        if (_isGlobeMode)
+        {
+            m_MainCamera.orthographic = false;
+            m_MainCamera.fieldOfView = 45f;
+            m_MainCamera.nearClipPlane = 0.25f;
+            m_MainCamera.farClipPlane = 250f;
+            _globeYawDeg = 0f;
+            _globePitchDeg = 12f;
+            _globeDistance = GlobeDefaultDist;
+            ApplyGlobeCameraTransform();
+        }
+        else
+        {
+            m_MainCamera.orthographic = true;
+            m_MainCamera.nearClipPlane = -100f;
+            m_MainCamera.farClipPlane = 1000f;
+            transform.rotation = Quaternion.identity;
+            Vector3 p = transform.position;
+            transform.position = new Vector3(p.x, p.y, -10f);
+            FitMapToView(instant: true);
+        }
+    }
+
     private void HandleWorldGenerated()
     {
         if (!_hasFittedOnce)
@@ -107,7 +177,7 @@ public partial class PlayerController : MonoBehaviour
             FitMapToView(instant: true);
             _hasFittedOnce = true;
         }
-        else
+        else if (!_isGlobeMode)
         {
             UpdateZoomLimitsFromBounds();
         }
@@ -117,6 +187,17 @@ public partial class PlayerController : MonoBehaviour
     {
         if (Mouse.current == null)
             return;
+
+        if (_isGlobeMode)
+        {
+            HandleGlobeKeyboardOrbit();
+            HandleGlobeMouseOrbit();
+            HandleGlobeZoom();
+            HandleHotkeys();
+            HandleGlobeRecentering();
+            ApplyGlobeCameraTransform();
+            return;
+        }
 
         HandleKeyboardPan();
         HandleMousePan();
@@ -128,12 +209,28 @@ public partial class PlayerController : MonoBehaviour
         ClampToBounds();
     }
 
-    /// <summary>
-    /// Centers the camera on the map and computes the exact orthographic size so the full globe
-    /// is visible inside the viewport.
-    /// </summary>
     public void FitMapToView(bool instant = true)
     {
+        if (_isGlobeMode)
+        {
+            if (instant)
+            {
+                _globeYawDeg = 0f;
+                _globePitchDeg = 12f;
+                _globeDistance = GlobeDefaultDist;
+                _isRecentering = false;
+                ApplyGlobeCameraTransform();
+            }
+            else
+            {
+                _targetGlobeYawDeg = 0f;
+                _targetGlobePitchDeg = 12f;
+                _targetGlobeDistance = GlobeDefaultDist;
+                _isRecentering = true;
+            }
+            return;
+        }
+
         RectTransform bounds = GetMapBoundsRect();
         if (bounds == null || m_MainCamera == null)
             return;
@@ -153,10 +250,11 @@ public partial class PlayerController : MonoBehaviour
         maxZoom = fitSize * 1.35f;
         minZoom = Mathf.Max(0.01f, fitSize * 0.004f);
 
-        Vector3 targetPos = new Vector3(center.x, center.y, transform.position.z);
+        Vector3 targetPos = new Vector3(center.x, center.y, -10f);
         if (instant)
         {
             transform.position = targetPos;
+            transform.rotation = Quaternion.identity;
             m_MainCamera.orthographicSize = fitSize;
             _isRecentering = false;
         }
@@ -204,7 +302,6 @@ public partial class PlayerController : MonoBehaviour
     {
         if (Keyboard.current == null) return;
 
-        // Avoid firing hotkeys while typing in an InputField
         if (EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null &&
             EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null)
         {
@@ -216,6 +313,143 @@ public partial class PlayerController : MonoBehaviour
             FitMapToView(instant: false);
         }
     }
+
+    #region 3D Globe Orbit Controls
+
+    private void ApplyGlobeCameraTransform()
+    {
+        float yawRad = _globeYawDeg * Mathf.Deg2Rad;
+        float pitchRad = _globePitchDeg * Mathf.Deg2Rad;
+        float cosP = Mathf.Cos(pitchRad);
+
+        // At yaw=0, pitch=0: camera sits at (0, 0, -distance) facing Prime Meridian on -Z
+        Vector3 pos = new Vector3(
+            _globeDistance * cosP * Mathf.Sin(yawRad),
+            _globeDistance * Mathf.Sin(pitchRad),
+            -_globeDistance * cosP * Mathf.Cos(yawRad));
+
+        transform.position = pos;
+        transform.LookAt(Vector3.zero, Vector3.up);
+    }
+
+    private void HandleGlobeKeyboardOrbit()
+    {
+        if (Keyboard.current == null) return;
+        if (EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null &&
+            EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null)
+            return;
+
+        Vector2 input = Vector2.zero;
+        if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) input.y += 1f;
+        if (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed) input.y -= 1f;
+        if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) input.x -= 1f;
+        if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) input.x += 1f;
+
+        if (input.sqrMagnitude > 0f)
+        {
+            _isRecentering = false;
+            float zoomScale = Mathf.Clamp((_globeDistance - VectorWorldMapRenderer.GlobeRadius) / 18f, 0.25f, 1.35f);
+            _globeYawDeg += input.x * 55f * zoomScale * Time.deltaTime;
+            _globePitchDeg = Mathf.Clamp(_globePitchDeg + input.y * 45f * zoomScale * Time.deltaTime, -82f, 82f);
+        }
+    }
+
+    private void HandleGlobeMouseOrbit()
+    {
+        Vector2 mousePos = Mouse.current.position.ReadValue();
+        bool leftPressed = Mouse.current.leftButton.wasPressedThisFrame;
+        bool midPressed = Mouse.current.middleButton.wasPressedThisFrame;
+
+        if (leftPressed || midPressed)
+        {
+            if (!IsPointerOverControlUI(mousePos))
+            {
+                _isPointerDownOnMap = true;
+                _isDragging = midPressed;
+                IsDraggingOrDragged = _isDragging;
+                _mouseDownPos = mousePos;
+                _lastMousePos = mousePos;
+            }
+            else
+            {
+                _isPointerDownOnMap = false;
+                _isDragging = false;
+                IsDraggingOrDragged = false;
+            }
+        }
+
+        bool buttonHeld = Mouse.current.leftButton.isPressed || Mouse.current.middleButton.isPressed;
+        if (_isPointerDownOnMap && buttonHeld)
+        {
+            if (!_isDragging && Vector2.Distance(mousePos, _mouseDownPos) >= dragThresholdPixels)
+            {
+                _isDragging = true;
+                IsDraggingOrDragged = true;
+                _lastMousePos = mousePos;
+            }
+
+            if (_isDragging)
+            {
+                _isRecentering = false;
+                Vector2 delta = mousePos - _lastMousePos;
+                float sensitivity = Mathf.Clamp((_globeDistance - VectorWorldMapRenderer.GlobeRadius) / 18f, 0.14f, 1.15f) * 0.28f;
+                // Dragging right spins the planet right (decreases camera yaw)
+                _globeYawDeg -= delta.x * sensitivity;
+                _globePitchDeg = Mathf.Clamp(_globePitchDeg - delta.y * sensitivity, -82f, 82f);
+                _lastMousePos = mousePos;
+            }
+        }
+
+        if (!buttonHeld)
+        {
+            _isPointerDownOnMap = false;
+            _isDragging = false;
+        }
+    }
+
+    private void HandleGlobeZoom()
+    {
+        float scrollY = Mouse.current.scroll.ReadValue().y;
+        if (Mathf.Abs(scrollY) < 0.01f)
+            return;
+
+        Vector2 mousePos = Mouse.current.position.ReadValue();
+        if (IsPointerOverControlUI(mousePos))
+            return;
+
+        _isRecentering = false;
+        float notches = Mathf.Clamp(scrollY / 120f, -3f, 3f);
+        if (Mathf.Abs(notches) < 0.1f)
+            notches = Mathf.Sign(scrollY);
+
+        float alt = _globeDistance - VectorWorldMapRenderer.GlobeRadius;
+        float nextAlt = alt * Mathf.Pow(zoomFactorPerNotch, notches);
+        _globeDistance = Mathf.Clamp(VectorWorldMapRenderer.GlobeRadius + nextAlt, GlobeMinDist, GlobeMaxDist);
+    }
+
+    private void HandleGlobeRecentering()
+    {
+        if (!_isRecentering) return;
+
+        float t = Mathf.Clamp01(recenterSpeed * Time.deltaTime);
+        _globeYawDeg = Mathf.LerpAngle(_globeYawDeg, _targetGlobeYawDeg, t);
+        _globePitchDeg = Mathf.Lerp(_globePitchDeg, _targetGlobePitchDeg, t);
+        _globeDistance = Mathf.Lerp(_globeDistance, _targetGlobeDistance, t);
+
+        if (Mathf.Abs(Mathf.DeltaAngle(_globeYawDeg, _targetGlobeYawDeg)) < 0.2f &&
+            Mathf.Abs(_globePitchDeg - _targetGlobePitchDeg) < 0.2f &&
+            Mathf.Abs(_globeDistance - _targetGlobeDistance) < 0.05f)
+        {
+            _globeYawDeg = _targetGlobeYawDeg;
+            _globePitchDeg = _targetGlobePitchDeg;
+            _globeDistance = _targetGlobeDistance;
+            _isRecentering = false;
+        }
+    }
+
+    #endregion
+
+    #region 2D Map Controls
 
     private void HandleRecentering()
     {
@@ -270,7 +504,7 @@ public partial class PlayerController : MonoBehaviour
             if (!IsPointerOverControlUI(mousePos))
             {
                 _isPointerDownOnMap = true;
-                _isDragging = midPressed; // middle-drag starts immediately; left-drag waits for threshold
+                _isDragging = midPressed;
                 IsDraggingOrDragged = _isDragging;
                 _mouseDownPos = mousePos;
                 _lastMousePos = mousePos;
@@ -345,7 +579,6 @@ public partial class PlayerController : MonoBehaviour
 
         _isRecentering = false;
 
-        // Zoom smoothly toward cursor so the map point under the mouse stays anchored
         Vector3 worldBefore = m_MainCamera.ScreenToWorldPoint(new Vector3(mousePos.x, mousePos.y, 0f));
 
         float notches = Mathf.Clamp(scrollY / 120f, -3f, 3f);
@@ -387,6 +620,8 @@ public partial class PlayerController : MonoBehaviour
         transform.position = pos;
     }
 
+    #endregion
+
     /// <summary>
     /// Returns true when the pointer is over a blocking HUD control (settings/inspector panel),
     /// and false when the pointer is over empty space or the map RawImage itself.
@@ -407,7 +642,6 @@ public partial class PlayerController : MonoBehaviour
             if (go == null) continue;
             if (mapImg != null && go == mapImg.gameObject)
                 return false;
-            // Any other raycastable UI graphic (HUD panel, slider, dropdown, button) blocks map drag/zoom
             return true;
         }
         return false;

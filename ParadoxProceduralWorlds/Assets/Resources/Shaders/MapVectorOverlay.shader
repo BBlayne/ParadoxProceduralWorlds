@@ -5,6 +5,7 @@ Shader "Unlit/MapVectorOverlay"
         _WorldWidth ("World Width", Float) = 2048
         _WorldHeight ("World Height", Float) = 1024
         _MapUnitsPerPixel ("Map Units Per Pixel", Float) = 1.0
+        _ClipBounds ("Clip To World Rect", Float) = 1.0
     }
 
     // Native URP SubShader (SRP Batcher compatible)
@@ -36,6 +37,7 @@ Shader "Unlit/MapVectorOverlay"
                 float _WorldWidth;
                 float _WorldHeight;
                 float _MapUnitsPerPixel;
+                float _ClipBounds;
             CBUFFER_END
 
             struct Attributes
@@ -72,8 +74,9 @@ Shader "Unlit/MapVectorOverlay"
 
             half4 frag(Varyings IN) : SV_Target
             {
-                if (IN.mapPos.x < 0.0 || IN.mapPos.x > _WorldWidth ||
-                    IN.mapPos.y < 0.0 || IN.mapPos.y > _WorldHeight)
+                if (_ClipBounds > 0.5 &&
+                    (IN.mapPos.x < 0.0 || IN.mapPos.x > _WorldWidth ||
+                     IN.mapPos.y < 0.0 || IN.mapPos.y > _WorldHeight))
                 {
                     discard;
                 }

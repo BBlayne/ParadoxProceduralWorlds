@@ -107,6 +107,7 @@ public partial class WorldGenerator : MonoBehaviour
 	public long LastGenerationMs { get; private set; }
 	public int SelectedCellId { get; private set; } = -1;
 	public bool IsGenerating { get; private set; }
+	public VectorWorldMapRenderer VectorRenderer => _vectorMapRenderer;
 	private Coroutine _generationCoroutine;
 
 	struct Edge
@@ -131,6 +132,7 @@ public partial class WorldGenerator : MonoBehaviour
 
 	[Header("Dual-Mesh World Settings")]
 	public WorldPreset Preset = WorldPreset.EarthLike;
+	public MapProjectionMode ProjectionMode = MapProjectionMode.Equirectangular;
 	public EMapViewMode MapViewMode = EMapViewMode.TerrainRelief;
 	public MapOverlayOptions OverlayOptions = MapOverlayOptions.Default;
 	public bool CylindricalWrapX = true;
@@ -402,7 +404,8 @@ public partial class WorldGenerator : MonoBehaviour
 		mesh = tMesh.Result;
 
 		if (_cachedFilledMesh != null) Destroy(_cachedFilledMesh);
-		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, duplicateSeamCells: mesh.IsCylindrical);
+		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, ProjectionMode, duplicateSeamCells: mesh.IsCylindrical);
+		_vectorMapRenderer.SetProjectionMode(ProjectionMode);
 		var worldData = new WorldMapData(mesh, config);
 		CurrentWorld.worldData = worldData;
 
@@ -524,7 +527,8 @@ public partial class WorldGenerator : MonoBehaviour
 		var sw = Stopwatch.StartNew();
 		WorldMapData worldData = TectonicLandmassGenerator.GenerateWorld(config, triangulator);
 		DualMesh mesh = worldData.Mesh;
-		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, duplicateSeamCells: mesh.IsCylindrical);
+		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, ProjectionMode, duplicateSeamCells: mesh.IsCylindrical);
+		_vectorMapRenderer.SetProjectionMode(ProjectionMode);
 		sw.Stop();
 		LastGenerationMs = sw.ElapsedMilliseconds;
 
@@ -564,6 +568,36 @@ public partial class WorldGenerator : MonoBehaviour
 			}
 			Destroy(paletteTex);
 		}
+	}
+
+	/// <summary>Switches map projection / 3D Globe view mode live without regenerating the world.</summary>
+	public void SetProjectionMode(MapProjectionMode mode)
+	{
+		ProjectionMode = mode;
+		EnsureVectorMapRenderer();
+		_vectorMapRenderer.SetProjectionMode(mode);
+
+		var pc = FindAnyObjectByType<PlayerController>();
+		if (pc != null)
+		{
+			pc.SetGlobeMode(mode == MapProjectionMode.Globe3D);
+		}
+
+		if (CurrentWorld == null || CurrentWorld.worldData == null || CurrentWorld.DualMesh == null)
+			return;
+
+		WorldMapData worldData = CurrentWorld.worldData;
+		DualMesh mesh = CurrentWorld.DualMesh;
+
+		if (_cachedFilledMesh != null) Destroy(_cachedFilledMesh);
+		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, ProjectionMode, duplicateSeamCells: mesh.IsCylindrical);
+
+		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
+		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
+		_vectorMapRenderer.SetOverlays(worldData, OverlayOptions);
+
+		if (SelectedCellId >= 0 && SelectedCellId < worldData.NumCells)
+			_vectorMapRenderer.SetSelection(worldData, SelectedCellId);
 	}
 
 	/// <summary>Updates the live GPU vector map's cell palette texture instantaneously without rebuilding geometry.</summary>
@@ -657,7 +691,7 @@ public partial class WorldGenerator : MonoBehaviour
 		var sb = new StringBuilder(1024);
 		sb.AppendLine("========================================================================");
 		sb.AppendLine($"Timestamp   : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-		sb.AppendLine($"Seed        : \"{SeedString}\" (hash={cfg.Seed}) | Preset: {cfg.Preset} | View: {MapViewMode}");
+		sb.AppendLine($"Seed        : \"{SeedString}\" (hash={cfg.Seed}) | Preset: {cfg.Preset} | View: {MapViewMode} | Projection: {ProjectionMode}");
 		if (!string.IsNullOrEmpty(screenshotFile))
 			sb.AppendLine($"Screenshot  : {screenshotFile}");
 		sb.AppendLine($"Settings    : Cells={cfg.TargetNumCells:N0} (actual={data.NumCells:N0}) | Size={cfg.WorldWidth:F0}x{cfg.WorldHeight:F0} | WrapX={cfg.CylindricalWrapX} | Layout={cfg.SiteLayout} | Lloyd={cfg.LloydRelaxationIterations}");
@@ -693,7 +727,7 @@ public partial class WorldGenerator : MonoBehaviour
 
 		sb.AppendLine($"Geography   : Land={data.ComputeActualLandFraction() * 100f:F1}% | Continents={data.NumContinents} | MajIslands={data.NumMajorIslands} | SmallIslands={data.NumSmallIslands} | MicroIslands={data.NumMicroIslands:N0} | Lakes={data.NumLakes} | Rivers={data.NumRiverEdges:N0} edges | Watersheds={data.NumWatersheds:N0}");
 		sb.AppendLine($"Geology     : Craters={data.NumImpactCraters} | Volcanoes={data.NumVolcanoes} | Deposits={data.NumResourceDeposits}");
-		sb.AppendLine($"Political   : Provinces={data.NumLandProvinces} land + {data.NumSeaZones} sea | States={data.NumStates} | Regions={data.NumRegions} | Realms={data.NumRealms}");
+		sb.AppendLine($"Political   : Provinces={data.NumLandProvinces} land + {data.NumSeaZones} sea | States={data.NumStates} | Regions={data.NumRegions} | Realms={data.NumRealms} | Straits={data.NumStraits}");
 		sb.AppendLine($"Plate Stats : Tiers(Maj/Min/Mic)={majorP}/{minorP}/{microP} | SizeRange={minPlate}..{maxPlate} ({(minPlate > 0 ? (float)maxPlate / minPlate : 0f):F1}x)");
 		sb.AppendLine($"Boundaries  : Collision={collEdges} | Subduction={subEdges} | Ridge={ridgeEdges} | Rift={riftEdges} | Transform={transEdges}");
 
@@ -1105,8 +1139,12 @@ public partial class WorldGenerator : MonoBehaviour
 			return -1;
 
 		DualMesh mesh = CurrentWorld.DualMesh;
-		var worldPt = new Point2D(uv.x * mesh.WorldWidth, uv.y * mesh.WorldHeight);
-		return mesh.FindNearestCell(worldPt);
+		double px = uv.x * mesh.WorldWidth;
+		double py = uv.y * mesh.WorldHeight;
+		if (!MapProjection.Inverse2D(px, py, mesh.WorldWidth, mesh.WorldHeight, ProjectionMode, out Point2D mapPt))
+			return -1;
+
+		return mesh.FindNearestCell(mapPt);
 	}
 
 	public VCell GetCellFromUV(Vector2 uvs)

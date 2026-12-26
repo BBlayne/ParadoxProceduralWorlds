@@ -1,13 +1,15 @@
 using System.Collections.Generic;
+using ProceduralWorldGen.DualMesh;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 /// <summary>
-/// Handles clicking on the world map RawImage to select a cell, highlight the cell and its
-/// neighbors, and populate the Play-Mode Cell Debug Inspector.
-/// Distinguishes clean clicks from click-and-hold panning drags via <see cref="PlayerController.IsDraggingOrDragged"/>.
+/// Handles clicking on the world map across all 4 projection modes (Equirectangular 2D,
+/// Equal Earth 2D, Goode Homolosine 2D, and 3D Interactive Globe) to select a cell,
+/// highlight the cell and its neighbors, and populate the Play-Mode Cell Debug Inspector.
+/// Distinguishes clean clicks from click-and-hold panning/orbiting via <see cref="PlayerController.IsDraggingOrDragged"/>.
 /// </summary>
 public class MapCellDebugHighlight : MonoBehaviour
 {
@@ -80,7 +82,7 @@ public class MapCellDebugHighlight : MonoBehaviour
         if (!_bActive || Mouse.current == null)
             return;
 
-        // Trigger selection on Left-Click RELEASE only when the user clicked without panning
+        // Trigger selection on Left-Click RELEASE only when the user clicked without panning/orbiting
         if (Mouse.current.leftButton.wasReleasedThisFrame && !PlayerController.IsDraggingOrDragged)
         {
             TryPickCell();
@@ -94,31 +96,63 @@ public class MapCellDebugHighlight : MonoBehaviour
         if (eventSystem == null)
             return;
 
+        var worldGen = WorldGenerator.WorldGeneratorInstance;
+        if (worldGen == null || worldGen.CurrentWorld == null || worldGen.CurrentWorld.DualMesh == null)
+            return;
+
+        if (targetCamera == null)
+            targetCamera = Camera.main;
+        if (targetCamera == null)
+            return;
+
         Vector2 screenPos = Mouse.current.position.ReadValue();
         var pointerData = new PointerEventData(eventSystem) { position = screenPos };
         _raycastResults.Clear();
         eventSystem.RaycastAll(pointerData, _raycastResults);
 
         RawImage mapImg = mapDisplay != null ? mapDisplay.MapDisplayImgTarget : null;
+
+        // Block picking if any HUD panel/control is under the cursor
+        for (int i = 0; i < _raycastResults.Count; i++)
+        {
+            GameObject go = _raycastResults[i].gameObject;
+            if (go == null) continue;
+            if (mapImg != null && go == mapImg.gameObject)
+                break;
+            return;
+        }
+
+        // 3D Interactive Globe picking via analytical ray-sphere intersection!
+        if (worldGen.ProjectionMode == MapProjectionMode.Globe3D)
+        {
+            Ray ray = targetCamera.ScreenPointToRay(new Vector3(screenPos.x, screenPos.y, 0f));
+            float r = VectorWorldMapRenderer.GlobeRadius;
+            float b = Vector3.Dot(ray.origin, ray.direction);
+            float c = Vector3.Dot(ray.origin, ray.origin) - r * r;
+            float disc = b * b - c;
+            if (disc < 0f) return;
+
+            float t = -b - Mathf.Sqrt(disc);
+            if (t <= 0f) return;
+
+            Vector3 hit = ray.origin + ray.direction * t;
+            DualMesh mesh = worldGen.CurrentWorld.DualMesh;
+            Point2D mapPos = MapProjection.SphereToMap(hit.x, hit.y, hit.z, mesh.WorldWidth, mesh.WorldHeight);
+            int cellId = mesh.FindNearestCell(mapPos);
+            if (cellId >= 0)
+                worldGen.SelectCell(cellId);
+            return;
+        }
+
+        // 2D Map picking (Equirectangular, Equal Earth, Goode Homolosine)
         if (mapImg == null || _raycastResults.Count == 0)
             return;
 
-        // If a HUD control (settings panel, inspector button, slider, etc.) is on top of the map, do not pick a cell
-        RaycastResult topHit = _raycastResults[0];
-        if (topHit.gameObject != mapImg.gameObject)
+        if (!MapUtils.ScreenToUV(mapImg, screenPos, targetCamera, out Vector2 uv))
             return;
 
-        if (!MapUtils.ScreenToUV(mapImg, topHit.screenPosition, targetCamera, out Vector2 uv))
-            return;
-
-        var worldGen = WorldGenerator.WorldGeneratorInstance;
-        if (worldGen != null && worldGen.CurrentWorld != null && worldGen.CurrentWorld.DualMesh != null)
-        {
-            int cellId = worldGen.GetDualMeshCellFromUV(uv);
-            if (cellId >= 0)
-            {
-                worldGen.SelectCell(cellId);
-            }
-        }
+        int picked = worldGen.GetDualMeshCellFromUV(uv);
+        if (picked >= 0)
+            worldGen.SelectCell(picked);
     }
 }

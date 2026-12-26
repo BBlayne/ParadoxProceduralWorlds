@@ -50,6 +50,8 @@ namespace ProceduralWorldGen.DualMesh
             return tex;
         }
 
+        public const float DefaultGlobeRadius = 12.0f;
+
         /// <summary>
         /// Builds a filled Voronoi cell mesh where each cell's vertices share a 2D atlas lookup UV
         /// matching <see cref="BuildCellColorTexture"/>.
@@ -57,6 +59,21 @@ namespace ProceduralWorldGen.DualMesh
         /// both sides so the rendered map wraps cleanly across [0, WorldWidth].
         /// </summary>
         public static Mesh BuildVoronoiFilledMesh(DualMesh mesh, bool duplicateSeamCells = true, float z = 0f)
+        {
+            return BuildVoronoiFilledMesh(mesh, MapProjectionMode.Equirectangular, duplicateSeamCells, z, DefaultGlobeRadius);
+        }
+
+        /// <summary>
+        /// Projection-aware filled Voronoi cell mesh builder supporting Equirectangular 2D,
+        /// Equal Earth 2D (continuous equal-area), Goode Homolosine 2D (interrupted equal-area),
+        /// and interactive 3D Globe sphere meshes.
+        /// </summary>
+        public static Mesh BuildVoronoiFilledMesh(
+            DualMesh mesh,
+            MapProjectionMode projection,
+            bool duplicateSeamCells = true,
+            float z = 0f,
+            float globeRadius = DefaultGlobeRadius)
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
 
@@ -68,6 +85,9 @@ namespace ProceduralWorldGen.DualMesh
             var indices = new List<int>(numCells * 12);
 
             Span<Point2D> poly = stackalloc Point2D[64];
+            Span<Point2D> projPoly = stackalloc Point2D[64];
+            double w = mesh.WorldWidth;
+            double h = mesh.WorldHeight;
 
             for (int c = 0; c < numCells; c++)
             {
@@ -78,9 +98,28 @@ namespace ProceduralWorldGen.DualMesh
                 int tx = c % texW;
                 int ty = c / texW;
                 Vector2 uv = new Vector2((tx + 0.5f) / texW, (ty + 0.5f) / texH);
-                AppendPolygonFan(poly, count, 0.0, z, uv, vertices, uvs, indices);
 
-                if (mesh.IsCylindrical && duplicateSeamCells)
+                if (projection == MapProjectionMode.Equirectangular)
+                {
+                    AppendPolygonFan(poly, count, 0.0, z, uv, vertices, uvs, indices);
+
+                    if (mesh.IsCylindrical && duplicateSeamCells)
+                    {
+                        double minX = double.PositiveInfinity;
+                        double maxX = double.NegativeInfinity;
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (poly[i].X < minX) minX = poly[i].X;
+                            if (poly[i].X > maxX) maxX = poly[i].X;
+                        }
+
+                        if (minX < 0.0)
+                            AppendPolygonFan(poly, count, w, z, uv, vertices, uvs, indices);
+                        else if (maxX > w)
+                            AppendPolygonFan(poly, count, -w, z, uv, vertices, uvs, indices);
+                    }
+                }
+                else if (projection == MapProjectionMode.EqualEarth)
                 {
                     double minX = double.PositiveInfinity;
                     double maxX = double.NegativeInfinity;
@@ -90,18 +129,89 @@ namespace ProceduralWorldGen.DualMesh
                         if (poly[i].X > maxX) maxX = poly[i].X;
                     }
 
-                    if (minX < 0.0)
+                    // Primary copy clamped cleanly to [0..w] so antimeridian cells hug the Equal Earth oval
+                    for (int i = 0; i < count; i++)
                     {
-                        AppendPolygonFan(poly, count, mesh.WorldWidth, z, uv, vertices, uvs, indices);
+                        double cx = Math.Max(0.0, Math.Min(w, poly[i].X));
+                        projPoly[i] = MapProjection.ForwardEqualEarth(cx, poly[i].Y, w, h);
                     }
-                    else if (maxX > mesh.WorldWidth)
+                    AppendPolygonFan(projPoly, count, 0.0, z, uv, vertices, uvs, indices);
+
+                    if (mesh.IsCylindrical && minX < 0.0)
                     {
-                        AppendPolygonFan(poly, count, -mesh.WorldWidth, z, uv, vertices, uvs, indices);
+                        for (int i = 0; i < count; i++)
+                        {
+                            double cx = Math.Max(0.0, Math.Min(w, poly[i].X + w));
+                            projPoly[i] = MapProjection.ForwardEqualEarth(cx, poly[i].Y, w, h);
+                        }
+                        AppendPolygonFan(projPoly, count, 0.0, z, uv, vertices, uvs, indices);
                     }
+                    else if (mesh.IsCylindrical && maxX > w)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            double cx = Math.Max(0.0, Math.Min(w, poly[i].X - w));
+                            projPoly[i] = MapProjection.ForwardEqualEarth(cx, poly[i].Y, w, h);
+                        }
+                        AppendPolygonFan(projPoly, count, 0.0, z, uv, vertices, uvs, indices);
+                    }
+                }
+                else if (projection == MapProjectionMode.GoodeHomolosine)
+                {
+                    // Skip polygons straddling antimeridian or Goode lobe ocean cuts (keeps clean interrupted lobes)
+                    double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+                    int firstLobe = -1;
+                    bool crossesCut = false;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (poly[i].X < minX) minX = poly[i].X;
+                        if (poly[i].X > maxX) maxX = poly[i].X;
+                        double cx = Math.Max(0.0, Math.Min(w, poly[i].X));
+                        int lobe = MapProjection.GetGoodeLobe(cx, poly[i].Y, w, h);
+                        if (i == 0) firstLobe = lobe;
+                        else if (lobe != firstLobe)
+                        {
+                            // Allow continuous crossing right across the equator (y ~ h/2) where Sinusoidal lobes meet seamlessly
+                            if (Math.Abs(poly[i].Y - h * 0.5) > h * 0.025)
+                                crossesCut = true;
+                        }
+                    }
+
+                    if (!crossesCut && minX >= -w * 0.02 && maxX <= w * 1.02)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            double cx = Math.Max(0.0, Math.Min(w, poly[i].X));
+                            projPoly[i] = MapProjection.ForwardGoodeHomolosine(cx, poly[i].Y, w, h);
+                        }
+                        // Extra safety guard against any stretched edge across a lobe interruption
+                        bool ok = true;
+                        double maxEdgeSq = (w * 0.08) * (w * 0.08);
+                        for (int i = 0; i < count; i++)
+                        {
+                            Point2D a = projPoly[i];
+                            Point2D b = projPoly[(i + 1) % count];
+                            double dx = b.X - a.X, dy = b.Y - a.Y;
+                            if (dx * dx + dy * dy > maxEdgeSq) { ok = false; break; }
+                        }
+                        if (ok)
+                            AppendPolygonFan(projPoly, count, 0.0, z, uv, vertices, uvs, indices);
+                    }
+                }
+                else // MapProjectionMode.Globe3D
+                {
+                    AppendSpherePolygonFan(poly, count, w, h, globeRadius, uv, vertices, uvs, indices);
                 }
             }
 
-            var unityMesh = new Mesh { name = "DualMesh_VoronoiFilled" };
+            // Close tiny pinholes at the exact North & South poles in 3D Globe mode using nearest polar cell UVs
+            if (projection == MapProjectionMode.Globe3D && numCells > 0)
+            {
+                AppendPolarCap(mesh, isNorth: true, globeRadius, texW, texH, vertices, uvs, indices);
+                AppendPolarCap(mesh, isNorth: false, globeRadius, texW, texH, vertices, uvs, indices);
+            }
+
+            var unityMesh = new Mesh { name = $"DualMesh_VoronoiFilled_{projection}" };
             if (vertices.Count > 65535)
                 unityMesh.indexFormat = IndexFormat.UInt32;
 
@@ -111,6 +221,88 @@ namespace ProceduralWorldGen.DualMesh
             unityMesh.RecalculateNormals();
             unityMesh.RecalculateBounds();
             return unityMesh;
+        }
+
+        private static void AppendSpherePolygonFan(
+            Span<Point2D> poly,
+            int count,
+            double worldW,
+            double worldH,
+            float radius,
+            Vector2 uv,
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> indices)
+        {
+            int baseVert = vertices.Count;
+            for (int i = 0; i < count; i++)
+            {
+                MapProjection.MapToSphere(poly[i].X, poly[i].Y, worldW, worldH, radius, out double sx, out double sy, out double sz);
+                vertices.Add(new Vector3((float)sx, (float)sy, (float)sz));
+                uvs.Add(uv);
+            }
+
+            Vector3 v0 = vertices[baseVert];
+            for (int j = 1; j < count - 1; j++)
+            {
+                Vector3 v1 = vertices[baseVert + j + 1];
+                Vector3 v2 = vertices[baseVert + j];
+                Vector3 n = Vector3.Cross(v1 - v0, v2 - v0);
+                Vector3 centroid = v0 + v1 + v2;
+                if (Vector3.Dot(n, centroid) >= 0f)
+                {
+                    indices.Add(baseVert);
+                    indices.Add(baseVert + j + 1);
+                    indices.Add(baseVert + j);
+                }
+                else
+                {
+                    indices.Add(baseVert);
+                    indices.Add(baseVert + j);
+                    indices.Add(baseVert + j + 1);
+                }
+            }
+        }
+
+        private static void AppendPolarCap(
+            DualMesh mesh, bool isNorth, float radius, int texW, int texH,
+            List<Vector3> vertices, List<Vector2> uvs, List<int> indices)
+        {
+            double yProbe = isNorth ? mesh.WorldHeight * 0.995 : mesh.WorldHeight * 0.005;
+            int poleCell = mesh.FindNearestCell(new Point2D(mesh.WorldWidth * 0.5, yProbe));
+            if (poleCell < 0) poleCell = 0;
+
+            Vector2 uv = new Vector2(((poleCell % texW) + 0.5f) / texW, ((poleCell / texW) + 0.5f) / texH);
+            const int segs = 24;
+            float sign = isNorth ? 1f : -1f;
+            float lat = sign * (Mathf.PI * 0.5f - 0.045f);
+            float rRing = radius * Mathf.Cos(lat);
+            float yRing = radius * Mathf.Sin(lat);
+
+            int centerIdx = vertices.Count;
+            vertices.Add(new Vector3(0f, sign * radius, 0f));
+            uvs.Add(uv);
+
+            for (int i = 0; i < segs; i++)
+            {
+                float a = (i / (float)segs) * Mathf.PI * 2f;
+                vertices.Add(new Vector3(rRing * Mathf.Sin(a), yRing, -rRing * Mathf.Cos(a)));
+                uvs.Add(uv);
+            }
+
+            for (int i = 0; i < segs; i++)
+            {
+                int i0 = centerIdx + 1 + i;
+                int i1 = centerIdx + 1 + ((i + 1) % segs);
+                if (isNorth)
+                {
+                    indices.Add(centerIdx); indices.Add(i1); indices.Add(i0);
+                }
+                else
+                {
+                    indices.Add(centerIdx); indices.Add(i0); indices.Add(i1);
+                }
+            }
         }
 
         /// <summary>

@@ -572,50 +572,158 @@ namespace ProceduralWorldGen.Simulation
                 }
             }
 
-            // Cap total rendered archipelago cells cleanly (~700 cells -> ~1,600 crisp sub-cell islands) so GPU overlay stays blazing fast
-            int maxArchCells = Math.Max(140, Math.Min(780, (int)Math.Round((numCells / 50000.0) * 650.0 * archDial)));
+            // Cap total rendered archipelago cells cleanly (~600 cells) so archipelagos cluster naturally without clutter
+            int maxArchCells = Math.Max(120, Math.Min(640, (int)Math.Round((numCells / 50000.0) * 520.0 * archDial)));
             if (candidateCells.Count > maxArchCells)
             {
                 candidateCells.Sort((a, b) => b.score.CompareTo(a.score));
                 candidateCells.RemoveRange(maxArchCells, candidateCells.Count - maxArchCells);
             }
 
-            var islands = new List<MicroIsland>(candidateCells.Count * 3);
+            // Build spatial hash grid for O(1) pairwise non-overlap clearance checks across neighboring cells!
+            const int hashCols = 128;
+            const int hashRows = 64;
+            var spatialGrid = new List<int>[hashCols * hashRows];
+            double invCellW = hashCols / Math.Max(1.0, mesh.WorldWidth);
+            double invCellH = hashRows / Math.Max(1.0, mesh.WorldHeight);
+            double halfW = mesh.WorldWidth * 0.5;
+            Span<int> neighbors = stackalloc int[64];
+
+            var islands = new List<MicroIsland>(candidateCells.Count * 2);
+
             for (int i = 0; i < candidateCells.Count; i++)
             {
                 var (cell, score, archetype) = candidateCells[i];
                 Point2D site = mesh.CellSites[cell];
 
-                // Spawn 1..4 organic sub-cell mini-islands nestled inside this Voronoi cell's footprint
-                int count = 1 + (int)Math.Floor(score * 3.2f);
-                if (count > 4) count = 4;
+                // Compute safe local inscribed radius from nearest neighboring cell (especially land cells!)
+                float minNbDist = avgSpacing;
+                float minLandDist = avgSpacing * 2.5f;
+                double coastDirX = 1.0, coastDirY = 0.0;
+                bool foundLandNb = false;
 
-                for (int k = 0; k < count; k++)
+                int nCount = mesh.GetCellNeighbors(cell, neighbors);
+                int nLim = Math.Min(nCount, neighbors.Length);
+                for (int k = 0; k < nLim; k++)
                 {
-                    double ang = (k * 2.3999632) + rng.NextDouble() * 1.1; // Golden-angle spread prevents stacking
-                    double offsetR = avgSpacing * (0.08 + rng.NextDouble() * 0.28);
-                    double ix = site.X + Math.Cos(ang) * offsetR;
-                    double iy = Math.Max(4.0, Math.Min(mesh.WorldHeight - 4.0, site.Y + Math.Sin(ang) * offsetR));
+                    int nb = neighbors[k];
+                    Point2D nPt = mesh.CellSites[nb];
+                    double dx = nPt.X - site.X;
                     if (mesh.IsCylindrical)
                     {
-                        ix %= mesh.WorldWidth;
-                        if (ix < 0.0) ix += mesh.WorldWidth;
+                        if (dx > halfW) dx -= mesh.WorldWidth;
+                        else if (dx < -halfW) dx += mesh.WorldWidth;
                     }
-
-                    // Scale radii cleanly to sub-cell fractions (elongated islets / curved atolls)
-                    float baseR = avgSpacing * (0.14f + (float)rng.NextDouble() * 0.20f) * (0.70f + 0.45f * score);
-                    float aspect = archetype == 1 || archetype == 2 ? (1.4f + (float)rng.NextDouble() * 0.9f) : (1.1f + (float)rng.NextDouble() * 0.6f);
-
-                    islands.Add(new MicroIsland
+                    double dy = nPt.Y - site.Y;
+                    float d = (float)Math.Sqrt(dx * dx + dy * dy);
+                    if (d < minNbDist) minNbDist = d;
+                    if (data.CellIsLand[nb] && d < minLandDist)
                     {
-                        CellId = cell,
-                        Center = new Point2D(ix, iy),
-                        RadiusX = baseR * aspect,
-                        RadiusY = baseR / Math.Max(1.0f, (float)Math.Sqrt(aspect)),
-                        AngleRad = (float)(rng.NextDouble() * Math.PI),
-                        Elevation = 0.06f + score * 0.22f,
-                        Archetype = archetype
-                    });
+                        minLandDist = d;
+                        // Align fjord skerries & coastal islets parallel to the shoreline!
+                        if (d > 1e-4f) { coastDirX = -dy / d; coastDirY = dx / d; foundLandNb = true; }
+                    }
+                }
+
+                // Keep islets comfortably inside open water (never clipping into mainland shores!)
+                float maxAllowedExtent = Math.Min(minNbDist * 0.44f, minLandDist * 0.34f);
+                if (maxAllowedExtent < avgSpacing * 0.14f) continue;
+
+                // Spawn 1..3 cleanly separated sub-cell mini-islands inside this cell's safe water zone
+                int targetCount = score > 0.65f ? 3 : (score > 0.35f ? 2 : 1);
+
+                for (int k = 0; k < targetCount; k++)
+                {
+                    for (int attempt = 0; attempt < 8; attempt++)
+                    {
+                        double ang = (k * 2.3999632) + rng.NextDouble() * 1.45;
+                        double offsetR = maxAllowedExtent * (0.12 + rng.NextDouble() * 0.56);
+                        double ix = site.X + Math.Cos(ang) * offsetR;
+                        double iy = Math.Max(4.0, Math.Min(mesh.WorldHeight - 4.0, site.Y + Math.Sin(ang) * offsetR));
+                        if (mesh.IsCylindrical)
+                        {
+                            ix %= mesh.WorldWidth;
+                            if (ix < 0.0) ix += mesh.WorldWidth;
+                        }
+
+                        // Compact, realistic islet sizing so reef halo (1.26x) stays crisp and separated
+                        float baseR = Math.Min(maxAllowedExtent * 0.42f, avgSpacing * (0.10f + (float)rng.NextDouble() * 0.11f) * (0.78f + 0.32f * score));
+                        float aspect = (archetype == 1 || archetype == 2)
+                            ? (1.28f + (float)rng.NextDouble() * 0.55f)
+                            : (1.05f + (float)rng.NextDouble() * 0.40f);
+                        float rx = baseR * aspect;
+                        float ry = baseR / (float)Math.Sqrt(aspect);
+                        float boundR = Math.Max(rx, ry) * 1.32f; // includes reef halo + breathing gap!
+
+                        // Check strict clearance against nearby land cells
+                        bool hitsLand = false;
+                        for (int n = 0; n < nLim; n++)
+                        {
+                            int nb = neighbors[n];
+                            if (!data.CellIsLand[nb]) continue;
+                            double dSq = mesh.DistanceSquared(new Point2D(ix, iy), mesh.CellSites[nb]);
+                            double minShore = minNbDist * 0.52 + boundR;
+                            if (dSq < minShore * minShore) { hitsLand = true; break; }
+                        }
+                        if (hitsLand) continue;
+
+                        // Check strict pairwise clearance against ALL already-placed micro-islands via spatial hash!
+                        int gx = Math.Max(0, Math.Min(hashCols - 1, (int)(ix * invCellW)));
+                        int gy = Math.Max(0, Math.Min(hashRows - 1, (int)(iy * invCellH)));
+                        bool overlaps = false;
+                        for (int dyCell = -1; dyCell <= 1 && !overlaps; dyCell++)
+                        {
+                            int ny = gy + dyCell;
+                            if (ny < 0 || ny >= hashRows) continue;
+                            for (int dxCell = -1; dxCell <= 1 && !overlaps; dxCell++)
+                            {
+                                int nx = gx + dxCell;
+                                if (mesh.IsCylindrical)
+                                {
+                                    if (nx < 0) nx += hashCols;
+                                    else if (nx >= hashCols) nx -= hashCols;
+                                }
+                                else if (nx < 0 || nx >= hashCols) continue;
+
+                                var bucket = spatialGrid[ny * hashCols + nx];
+                                if (bucket == null) continue;
+                                for (int b = 0; b < bucket.Count; b++)
+                                {
+                                    MicroIsland other = islands[bucket[b]];
+                                    float otherBound = Math.Max(other.RadiusX, other.RadiusY) * 1.32f;
+                                    double minClear = boundR + otherBound;
+                                    if (mesh.DistanceSquared(new Point2D(ix, iy), other.Center) < minClear * minClear)
+                                    {
+                                        overlaps = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (overlaps) continue;
+
+                        // Orient fjord skerries parallel to coast, volcanic arcs gently along local flow, others organic
+                        float orientAngle = foundLandNb && (archetype == 2 || archetype == 0)
+                            ? (float)(Math.Atan2(coastDirY, coastDirX) + (rng.NextDouble() - 0.5) * 0.55)
+                            : (float)(rng.NextDouble() * Math.PI);
+
+                        int idx = islands.Count;
+                        islands.Add(new MicroIsland
+                        {
+                            CellId = cell,
+                            Center = new Point2D(ix, iy),
+                            RadiusX = rx,
+                            RadiusY = ry,
+                            AngleRad = orientAngle,
+                            Elevation = 0.06f + score * 0.22f,
+                            Archetype = archetype
+                        });
+
+                        int bucketIdx = gy * hashCols + gx;
+                        if (spatialGrid[bucketIdx] == null) spatialGrid[bucketIdx] = new List<int>(4);
+                        spatialGrid[bucketIdx].Add(idx);
+                        break;
+                    }
                 }
             }
 

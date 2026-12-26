@@ -55,11 +55,17 @@ namespace ProceduralWorldGen.Simulation
             "Khanate of", "Commonwealth of", "Principality of", "Confederacy of", "Dominion of"
         };
 
+        private static readonly string[] StraitSuffixes =
+        {
+            "Strait", "Narrows", "Sound", "Channel", "Passage", "Crossing", "Belt", "Gate"
+        };
+
         public static void RunProvincesAndRealmsStage(WorldMapData data)
         {
             var rng = new Random(unchecked(data.Config.Seed * 524287 + 7901));
 
             BuildProvincesAndSeaZones(data, rng);
+            DetectStrategicMaritimeStraits(data, rng);
             BuildStates(data, rng);
             BuildRegions(data, rng);
             BuildCivilizationsAndRealms(data, rng);
@@ -460,6 +466,198 @@ namespace ProceduralWorldGen.Simulation
             data.Provinces = provinces;
             data.NumLandProvinces = landProvCount;
             data.NumSeaZones = seaZoneCount;
+        }
+
+        /// <summary>
+        /// Detects Paradox-style strategic maritime straits (1-2 ocean cells wide) connecting distinct
+        /// landmasses/islands or opposite peninsula shores (Gibraltar / Bosphorus / English Channel / Malacca),
+        /// and registers them as navigable strait crossings in the Province graph!
+        /// </summary>
+        private static void DetectStrategicMaritimeStraits(WorldMapData data, Random rng)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            ProvinceInfo[] provs = data.Provinces;
+            if (provs == null || provs.Length == 0)
+            {
+                data.Straits = Array.Empty<MaritimeStrait>();
+                return;
+            }
+
+            Span<int> nb1 = stackalloc int[64];
+            Span<int> nb2 = stackalloc int[64];
+            Span<int> nb3 = stackalloc int[64];
+
+            // Map each distinct landmass pair (minLm, maxLm) -> best shortest crossing
+            var bestByPair = new Dictionary<long, (int cA, int cB, double distSq, byte width)>();
+
+            for (int cA = 0; cA < numCells; cA++)
+            {
+                if (!data.CellIsLand[cA] || data.CellIsLake[cA]) continue;
+                if (data.CellCoastDistance[cA] != 1) continue;
+                if (data.CellModernIce[cA] >= 0.55f) continue;
+
+                int lmA = data.CellContinentId[cA];
+                int pA = data.CellProvinceId[cA];
+                if (lmA <= 0 || pA <= 0) continue;
+
+                Point2D posA = mesh.CellSites[cA];
+
+                // Step 1: adjacent ocean cell w1
+                int cnt1 = mesh.GetCellNeighbors(cA, nb1);
+                int lim1 = Math.Min(cnt1, nb1.Length);
+                for (int i = 0; i < lim1; i++)
+                {
+                    int w1 = nb1[i];
+                    if (data.CellIsLand[w1]) continue;
+
+                    // Step 2: check neighbors of w1 (width = 1 ocean cell -> immediate strait!)
+                    int cnt2 = mesh.GetCellNeighbors(w1, nb2);
+                    int lim2 = Math.Min(cnt2, nb2.Length);
+                    for (int j = 0; j < lim2; j++)
+                    {
+                        int c2 = nb2[j];
+                        if (c2 == cA) continue;
+
+                        if (data.CellIsLand[c2] && !data.CellIsLake[c2] && data.CellModernIce[c2] < 0.55f)
+                        {
+                            int lmB = data.CellContinentId[c2];
+                            int pB = data.CellProvinceId[c2];
+                            if (lmB > 0 && pB > 0 && lmA != lmB)
+                            {
+                                RecordStraitCandidate(mesh, bestByPair, cA, c2, lmA, lmB, posA, width: 1);
+                            }
+                        }
+                        else if (!data.CellIsLand[c2])
+                        {
+                            // Step 3: width = 2 ocean cells (e.g. English Channel / Gibraltar scale)
+                            int cnt3 = mesh.GetCellNeighbors(c2, nb3);
+                            int lim3 = Math.Min(cnt3, nb3.Length);
+                            for (int k = 0; k < lim3; k++)
+                            {
+                                int c3 = nb3[k];
+                                if (!data.CellIsLand[c3] || data.CellIsLake[c3] || data.CellModernIce[c3] >= 0.55f) continue;
+                                int lmB = data.CellContinentId[c3];
+                                int pB = data.CellProvinceId[c3];
+                                if (lmB > 0 && pB > 0 && lmA != lmB)
+                                {
+                                    RecordStraitCandidate(mesh, bestByPair, cA, c3, lmA, lmB, posA, width: 2);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Filter & sort candidates by strategic importance (connecting Continents & Major Islands first, well-spaced)
+            var candidates = new List<(int cA, int cB, int lmA, int lmB, double distSq, byte width, float priority)>(bestByPair.Count);
+            foreach (var kvp in bestByPair)
+            {
+                var v = kvp.Value;
+                int lmA = data.CellContinentId[v.cA];
+                int lmB = data.CellContinentId[v.cB];
+                LandmassCategory catA = data.CellLandmassCategory[v.cA];
+                LandmassCategory catB = data.CellLandmassCategory[v.cB];
+
+                // Skip tiny 2-cell islets unless bridging to a Continent or MajorIsland
+                if (catA == LandmassCategory.Islet && catB == LandmassCategory.Islet) continue;
+
+                float prio = (catA == LandmassCategory.Continent ? 3.0f : (catA == LandmassCategory.MajorIsland ? 2.0f : 0.8f)) +
+                             (catB == LandmassCategory.Continent ? 3.0f : (catB == LandmassCategory.MajorIsland ? 2.0f : 0.8f)) -
+                             v.width * 0.45f;
+                candidates.Add((v.cA, v.cB, lmA, lmB, v.distSq, v.width, prio));
+            }
+
+            candidates.Sort((a, b) =>
+            {
+                int cmp = b.priority.CompareTo(a.priority);
+                return cmp != 0 ? cmp : a.distSq.CompareTo(b.distSq);
+            });
+
+            var straits = new List<MaritimeStrait>(32);
+            var usedNames = new HashSet<string>();
+            double minStraitSpacingSq = Math.Pow(mesh.WorldWidth * 0.035, 2.0);
+            int maxStraits = 28;
+
+            for (int i = 0; i < candidates.Count && straits.Count < maxStraits; i++)
+            {
+                var cand = candidates[i];
+                Point2D posA = mesh.CellSites[cand.cA];
+                Point2D posB = mesh.CellSites[cand.cB];
+                Point2D mid = new Point2D((posA.X + posB.X) * 0.5, (posA.Y + posB.Y) * 0.5);
+
+                bool tooClose = false;
+                for (int s = 0; s < straits.Count; s++)
+                {
+                    Point2D exMid = new Point2D((straits[s].PosA.X + straits[s].PosB.X) * 0.5, (straits[s].PosA.Y + straits[s].PosB.Y) * 0.5);
+                    if (mesh.DistanceSquared(mid, exMid) < minStraitSpacingSq)
+                    {
+                        tooClose = true;
+                        break;
+                    }
+                }
+                if (tooClose) continue;
+
+                int pA = data.CellProvinceId[cand.cA];
+                int pB = data.CellProvinceId[cand.cB];
+
+                straits.Add(new MaritimeStrait
+                {
+                    Id = straits.Count + 1,
+                    Name = GenerateUniqueName(rng, usedNames, StraitSuffixes[rng.Next(StraitSuffixes.Length)]),
+                    CellA = cand.cA,
+                    CellB = cand.cB,
+                    PosA = posA,
+                    PosB = posB,
+                    ProvinceA = pA,
+                    ProvinceB = pB,
+                    LandmassA = cand.lmA,
+                    LandmassB = cand.lmB,
+                    WaterCellsWide = cand.width
+                });
+
+                // Wire strait crossing directly into the Province adjacency graph so land units / realms can cross!
+                if (pA > 0 && pB > 0 && pA != pB)
+                {
+                    AddProvinceNeighborLink(ref provs[pA - 1], pB);
+                    AddProvinceNeighborLink(ref provs[pB - 1], pA);
+                }
+            }
+
+            data.Straits = straits.ToArray();
+        }
+
+        private static void RecordStraitCandidate(
+            DualMesh.DualMesh mesh,
+            Dictionary<long, (int cA, int cB, double distSq, byte width)> bestByPair,
+            int cA, int cB, int lmA, int lmB, Point2D posA, byte width)
+        {
+            int lo = lmA < lmB ? lmA : lmB;
+            int hi = lmA < lmB ? lmB : lmA;
+            long key = ((long)lo << 32) | (uint)hi;
+            double dSq = mesh.DistanceSquared(posA, mesh.CellSites[cB]);
+
+            if (!bestByPair.TryGetValue(key, out var cur) || width < cur.width || (width == cur.width && dSq < cur.distSq))
+            {
+                bestByPair[key] = (cA, cB, dSq, width);
+            }
+        }
+
+        private static void AddProvinceNeighborLink(ref ProvinceInfo prov, int targetProvId)
+        {
+            int[] arr = prov.NeighborProvinceIds;
+            if (arr == null)
+            {
+                prov.NeighborProvinceIds = new[] { targetProvId };
+                return;
+            }
+            for (int i = 0; i < arr.Length; i++)
+                if (arr[i] == targetProvId) return;
+
+            var next = new int[arr.Length + 1];
+            Array.Copy(arr, next, arr.Length);
+            next[arr.Length] = targetProvId;
+            prov.NeighborProvinceIds = next;
         }
 
         private static void AddWeightedSpacedSeeds(

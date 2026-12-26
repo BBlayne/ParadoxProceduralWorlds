@@ -336,6 +336,128 @@ namespace ProceduralWorldGen.DualMesh.Tests
         }
 
         [Test]
+        public void MicroIslands_NeverOverlapEachOther_AndStayOffMainland()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            config.ArchipelagoDensity = 0.85f;
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            Assert.That(data.NumMicroIslands, Is.GreaterThan(40), "Expected abundant non-overlapping sub-cell micro-islands.");
+
+            double worldW = data.Mesh.WorldWidth;
+            double halfW = worldW * 0.5;
+            int overlapCount = 0;
+
+            for (int i = 0; i < data.NumMicroIslands; i++)
+            {
+                MicroIsland a = data.MicroIslands[i];
+                Assert.That(data.CellIsLand[a.CellId], Is.False, "Micro-island must reside in an ocean cell.");
+                float ra = Math.Max(a.RadiusX, a.RadiusY) * 1.15f;
+
+                for (int j = i + 1; j < data.NumMicroIslands; j++)
+                {
+                    MicroIsland b = data.MicroIslands[j];
+                    double dx = Math.Abs(a.Center.X - b.Center.X);
+                    if (data.Mesh.IsCylindrical && dx > halfW) dx = worldW - dx;
+                    double dy = a.Center.Y - b.Center.Y;
+                    float rb = Math.Max(b.RadiusX, b.RadiusY) * 1.15f;
+                    double minSep = ra + rb;
+                    if (dx * dx + dy * dy < minSep * minSep)
+                        overlapCount++;
+                }
+            }
+
+            Assert.That(overlapCount, Is.EqualTo(0), "Micro-islands must never overlap or clip into each other.");
+            TestContext.WriteLine($"[MicroIslands 10k] Count={data.NumMicroIslands}, PairwiseOverlaps={overlapCount}");
+        }
+
+        [Test]
+        public void OceanCurrentsAndStrategicStraits_AreGeneratedAndWiredIntoProvinces()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            int warmOcean = 0, coldOcean = 0, movingOcean = 0;
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                if (data.CellIsLand[c]) continue;
+                float speedSq = data.CellCurrentX[c] * data.CellCurrentX[c] + data.CellCurrentY[c] * data.CellCurrentY[c];
+                if (speedSq > 0.01f) movingOcean++;
+                if (data.CellSeaTempAnomaly[c] > 0.015f) warmOcean++;
+                if (data.CellSeaTempAnomaly[c] < -0.015f) coldOcean++;
+            }
+
+            Assert.That(movingOcean, Is.GreaterThan(1000), "Expected widespread ocean gyre circulation.");
+            Assert.That(warmOcean, Is.GreaterThan(20), "Expected warm western-boundary ocean currents (Gulf Stream / Kuroshio).");
+            Assert.That(coldOcean, Is.GreaterThan(20), "Expected cold eastern-boundary currents (Humboldt / Benguela).");
+
+            Assert.That(data.NumStraits, Is.GreaterThanOrEqualTo(1), "Expected at least one strategic maritime strait crossing.");
+            for (int s = 0; s < data.NumStraits; s++)
+            {
+                MaritimeStrait st = data.Straits[s];
+                Assert.That(string.IsNullOrEmpty(st.Name), Is.False);
+                Assert.That(data.CellIsLand[st.CellA], Is.True);
+                Assert.That(data.CellIsLand[st.CellB], Is.True);
+                Assert.That(st.LandmassA, Is.Not.EqualTo(st.LandmassB));
+                Assert.That(st.ProvinceA, Is.GreaterThan(0));
+                Assert.That(st.ProvinceB, Is.GreaterThan(0));
+
+                // Verify bidirectional cross-strait wiring in the Province adjacency graph!
+                ProvinceInfo pA = data.Provinces[st.ProvinceA - 1];
+                ProvinceInfo pB = data.Provinces[st.ProvinceB - 1];
+                Assert.That(Array.IndexOf(pA.NeighborProvinceIds, st.ProvinceB), Is.GreaterThanOrEqualTo(0), "Strait must link ProvinceA -> ProvinceB.");
+                Assert.That(Array.IndexOf(pB.NeighborProvinceIds, st.ProvinceA), Is.GreaterThanOrEqualTo(0), "Strait must link ProvinceB -> ProvinceA.");
+            }
+
+            TestContext.WriteLine(
+                $"[Currents & Straits 10k] WarmOcean={warmOcean}, ColdOcean={coldOcean}, Straits={data.NumStraits} " +
+                $"(e.g. \"{data.Straits[0].Name}\": Prov #{data.Straits[0].ProvinceA} <-> #{data.Straits[0].ProvinceB})");
+        }
+
+        [Test]
+        public void MapProjection_ForwardAndInverseRoundTrip_AccurateAcrossAllModes()
+        {
+            const double w = 2048.0;
+            const double h = 1024.0;
+            var samples = new[]
+            {
+                new Point2D(256.0, 256.0),
+                new Point2D(1024.0, 512.0),
+                new Point2D(1580.0, 740.0),
+                new Point2D(420.0, 820.0),
+                new Point2D(1850.0, 190.0)
+            };
+
+            foreach (Point2D pt in samples)
+            {
+                // Equal Earth round-trip
+                Point2D ee = MapProjection.ForwardEqualEarth(pt.X, pt.Y, w, h);
+                bool okEE = MapProjection.InverseEqualEarth(ee.X, ee.Y, w, h, out Point2D backEE);
+                Assert.That(okEE, Is.True);
+                Assert.That(Math.Abs(backEE.X - pt.X), Is.LessThan(1e-3), "Equal Earth X round-trip mismatch");
+                Assert.That(Math.Abs(backEE.Y - pt.Y), Is.LessThan(1e-3), "Equal Earth Y round-trip mismatch");
+
+                // Goode Homolosine round-trip
+                Point2D gh = MapProjection.ForwardGoodeHomolosine(pt.X, pt.Y, w, h);
+                bool okGH = MapProjection.InverseGoodeHomolosine(gh.X, gh.Y, w, h, out Point2D backGH);
+                Assert.That(okGH, Is.True);
+                Assert.That(Math.Abs(backGH.X - pt.X), Is.LessThan(1e-2), "Goode Homolosine X round-trip mismatch");
+                Assert.That(Math.Abs(backGH.Y - pt.Y), Is.LessThan(1e-2), "Goode Homolosine Y round-trip mismatch");
+
+                // 3D Globe Sphere round-trip
+                MapProjection.MapToSphere(pt.X, pt.Y, w, h, 12.0, out double sx, out double sy, out double sz);
+                Assert.That(Math.Abs(Math.Sqrt(sx * sx + sy * sy + sz * sz) - 12.0), Is.LessThan(1e-6));
+                Point2D backSphere = MapProjection.SphereToMap(sx, sy, sz, w, h);
+                Assert.That(Math.Abs(backSphere.X - pt.X), Is.LessThan(1e-4), "Globe3D X round-trip mismatch");
+                Assert.That(Math.Abs(backSphere.Y - pt.Y), Is.LessThan(1e-4), "Globe3D Y round-trip mismatch");
+            }
+
+            // Corner outside the Equal Earth oval must cleanly return false
+            Assert.That(MapProjection.InverseEqualEarth(10.0, 10.0, w, h, out _), Is.False);
+            Assert.That(MapProjection.InverseGoodeHomolosine(10.0, 10.0, w, h, out _), Is.False);
+        }
+
+        [Test]
         public void Benchmark_FullEndToEndWorldGenerationScale()
         {
             int[] sizes = { 10000, 50000, 100000 };

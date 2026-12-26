@@ -220,6 +220,25 @@ namespace ProceduralWorldGen.Simulation
         public string CradleSummary; // e.g. "Alluvial Breadbasket + Horses + Iron"
     }
 
+    /// <summary>
+    /// Paradox-style strategic maritime strait crossing connecting two shores across a narrow sea channel
+    /// (e.g. Gibraltar, Bosphorus, English Channel, Malacca, Hormuz, Messina).
+    /// </summary>
+    public struct MaritimeStrait
+    {
+        public int Id;
+        public string Name;
+        public int CellA;
+        public int CellB;
+        public Point2D PosA;
+        public Point2D PosB;
+        public int ProvinceA;
+        public int ProvinceB;
+        public int LandmassA;
+        public int LandmassB;
+        public byte WaterCellsWide;
+    }
+
     public enum PlateBoundaryType : byte
     {
         None = 0,
@@ -313,6 +332,7 @@ namespace ProceduralWorldGen.Simulation
         public StateInfo[] States { get; internal set; }
         public RegionInfo[] Regions { get; internal set; }
         public RealmInfo[] Realms { get; internal set; }
+        public MaritimeStrait[] Straits { get; internal set; }
         public int NumContinents { get; internal set; }
         public int NumMajorIslands { get; internal set; }
         public int NumSmallIslands { get; internal set; }
@@ -358,6 +378,11 @@ namespace ProceduralWorldGen.Simulation
         public float[] CellTemperature { get; }
         public float[] CellWindX { get; }
         public float[] CellWindY { get; }
+        /// <summary>Ocean gyre current velocity unit vector over ocean cells.</summary>
+        public float[] CellCurrentX { get; }
+        public float[] CellCurrentY { get; }
+        /// <summary>Sea-surface &amp; coastal thermal anomaly from warm Gulf-Stream vs cold Humboldt currents (-1..+1).</summary>
+        public float[] CellSeaTempAnomaly { get; }
         public float[] CellRainfall { get; }
         public float[] CellMoisture { get; }
         public float[] CellPaleoIce { get; }
@@ -393,6 +418,7 @@ namespace ProceduralWorldGen.Simulation
         public int NumStates => States != null ? States.Length : 0;
         public int NumRegions => Regions != null ? Regions.Length : 0;
         public int NumRealms => Realms != null ? Realms.Length : 0;
+        public int NumStraits => Straits != null ? Straits.Length : 0;
 
         public WorldMapData(DualMesh.DualMesh mesh, WorldGenerationConfig config)
         {
@@ -414,6 +440,7 @@ namespace ProceduralWorldGen.Simulation
             States = Array.Empty<StateInfo>();
             Regions = Array.Empty<RegionInfo>();
             Realms = Array.Empty<RealmInfo>();
+            Straits = Array.Empty<MaritimeStrait>();
 
             CellPlateId = new int[numCells];
             CellCrustType = new CrustType[numCells];
@@ -442,6 +469,9 @@ namespace ProceduralWorldGen.Simulation
             CellTemperature = new float[numCells];
             CellWindX = new float[numCells];
             CellWindY = new float[numCells];
+            CellCurrentX = new float[numCells];
+            CellCurrentY = new float[numCells];
+            CellSeaTempAnomaly = new float[numCells];
             CellRainfall = new float[numCells];
             CellMoisture = new float[numCells];
             CellPaleoIce = new float[numCells];
