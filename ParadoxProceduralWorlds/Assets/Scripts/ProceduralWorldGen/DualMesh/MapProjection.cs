@@ -347,6 +347,110 @@ namespace ProceduralWorldGen.DualMesh
         }
 
         /// <summary>
+        /// Orthonormal local tangent frame on the unit sphere for distortion-free regional
+        /// Lambert Azimuthal Equal-Area re-projection (works identically at the Equator and exact Poles).
+        /// </summary>
+        public readonly struct LocalTangentFrame
+        {
+            public readonly Point3D Center;
+            public readonly Point3D East;
+            public readonly Point3D North;
+
+            public LocalTangentFrame(Point3D center, Point3D east, Point3D north)
+            {
+                Center = center;
+                East = east;
+                North = north;
+            }
+        }
+
+        /// <summary>
+        /// Builds an orthonormal tangent frame centered at any 3D unit-sphere point (including exact North/South Poles).
+        /// </summary>
+        public static LocalTangentFrame BuildLocalTangentFrame(Point3D centerUnit)
+        {
+            double len = Math.Sqrt(centerUnit.X * centerUnit.X + centerUnit.Y * centerUnit.Y + centerUnit.Z * centerUnit.Z);
+            Point3D c = len > 1e-12
+                ? new Point3D(centerUnit.X / len, centerUnit.Y / len, centerUnit.Z / len)
+                : new Point3D(0.0, 0.0, -1.0);
+
+            Point3D east;
+            if (Math.Abs(c.Y) > 0.999)
+            {
+                // Singularity-free frame right at the North or South Pole
+                east = new Point3D(1.0, 0.0, 0.0);
+            }
+            else
+            {
+                // Local East = normalize(cross(c, +Y)) -> wait: for c=(0,0,-1), (+Y x c) = (-1,0,0), so (c x +Y) = (+1,0,0)!
+                double ex = -c.Z;
+                double ez = c.X;
+                double eLen = Math.Sqrt(ex * ex + ez * ez);
+                east = eLen > 1e-12 ? new Point3D(ex / eLen, 0.0, ez / eLen) : new Point3D(1.0, 0.0, 0.0);
+            }
+
+            // Local North = cross(east, c) -> for c=(0,0,-1) & east=(1,0,0): (1,0,0) x (0,0,-1) = (0,1,0)!
+            double nx = east.Y * c.Z - east.Z * c.Y;
+            double ny = east.Z * c.X - east.X * c.Z;
+            double nz = east.X * c.Y - east.Y * c.X;
+            double nLen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            Point3D north = nLen > 1e-12
+                ? new Point3D(nx / nLen, ny / nLen, nz / nLen)
+                : new Point3D(0.0, 1.0, 0.0);
+
+            return new LocalTangentFrame(c, east, north);
+        }
+
+        /// <summary>
+        /// Projects a unit-sphere point onto the local Lambert Azimuthal Equal-Area plane centered at <paramref name="frame"/>.
+        /// Coordinates are in unit-sphere chord lengths (max radius = 2 * sin(angularRadius / 2)).
+        /// Returns false near the exact antipode.
+        /// </summary>
+        public static bool SphereToLocalLambertAzimuthal(Point3D pUnit, in LocalTangentFrame frame, out double lx, out double ly)
+        {
+            double dotC = Clamp(pUnit.X * frame.Center.X + pUnit.Y * frame.Center.Y + pUnit.Z * frame.Center.Z, -1.0, 1.0);
+            if (dotC <= -0.999999)
+            {
+                lx = 0.0;
+                ly = 0.0;
+                return false;
+            }
+            double k = Math.Sqrt(2.0 / (1.0 + dotC));
+            double dotE = pUnit.X * frame.East.X + pUnit.Y * frame.East.Y + pUnit.Z * frame.East.Z;
+            double dotN = pUnit.X * frame.North.X + pUnit.Y * frame.North.Y + pUnit.Z * frame.North.Z;
+            lx = k * dotE;
+            ly = k * dotN;
+            return true;
+        }
+
+        /// <summary>
+        /// Exact inverse Lambert Azimuthal Equal-Area projection from local tangent plane coordinates back to the unit sphere.
+        /// Returns false if (lx, ly) lies outside the valid hemisphere/globe disk (rho &gt; 2).
+        /// </summary>
+        public static bool LocalLambertAzimuthalToSphere(double lx, double ly, in LocalTangentFrame frame, out Point3D pUnit)
+        {
+            double rho2 = lx * lx + ly * ly;
+            if (rho2 > 4.0)
+            {
+                pUnit = default;
+                return false;
+            }
+            double cosTheta = 1.0 - 0.5 * rho2;
+            double factor = Math.Sqrt(Math.Max(0.0, 1.0 - 0.25 * rho2));
+            double px = cosTheta * frame.Center.X + factor * (lx * frame.East.X + ly * frame.North.X);
+            double py = cosTheta * frame.Center.Y + factor * (lx * frame.East.Y + ly * frame.North.Y);
+            double pz = cosTheta * frame.Center.Z + factor * (lx * frame.East.Z + ly * frame.North.Z);
+            double len = Math.Sqrt(px * px + py * py + pz * pz);
+            if (len < 1e-12)
+            {
+                pUnit = frame.Center;
+                return true;
+            }
+            pUnit = new Point3D(px / len, py / len, pz / len);
+            return true;
+        }
+
+        /// <summary>
         /// Returns true if two points straddle a discontinuity cut in the chosen 2D projection
         /// (e.g. East/West antimeridian in Equal Earth, or a lobe cut in Goode Homolosine).
         /// </summary>

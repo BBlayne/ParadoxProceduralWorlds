@@ -108,6 +108,11 @@ public partial class WorldGenerator : MonoBehaviour
 	public int SelectedCellId { get; private set; } = -1;
 	public bool IsGenerating { get; private set; }
 	public VectorWorldMapRenderer VectorRenderer => _vectorMapRenderer;
+	public readonly MapEditEngine EditEngine = new MapEditEngine();
+	public MapBrushSettings BrushSettings = MapBrushSettings.Default;
+	public RegionalMapPreviewController RegionalPreview { get; private set; }
+	public bool IsSculptingToolActive => BrushSettings.Tool != MapBrushTool.None && (RegionalPreview == null || !RegionalPreview.IsActive);
+	public event Action<bool> OnRegionalPreviewToggled;
 	private Coroutine _generationCoroutine;
 
 	struct Edge
@@ -389,6 +394,8 @@ public partial class WorldGenerator : MonoBehaviour
 			mapDisplay.UpdateMapDisplayRatio(mapWidth, mapHeight);
 
 		EnsureVectorMapRenderer();
+		CloseRegionalPreview();
+		EditEngine.ClearHistory();
 		ClearSelection();
 
 		var totalSw = Stopwatch.StartNew();
@@ -622,7 +629,248 @@ public partial class WorldGenerator : MonoBehaviour
 		WorldMapData worldData = CurrentWorld.worldData;
 		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode, ShouldHidePolarCaps());
 		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, cellColors);
+
+		if (RegionalPreview != null && RegionalPreview.IsActive)
+		{
+			RegionalPreview.RefreshPatchColors(worldData, MapViewMode);
+		}
 	}
+
+	#region Save / Load Worlds (.pworld)
+
+	public string GetSavedWorldsDirectory()
+	{
+		string folder = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "SavedWorlds"));
+		Directory.CreateDirectory(folder);
+		return folder;
+	}
+
+	public string[] ListSavedWorldFiles()
+	{
+		try
+		{
+			string folder = GetSavedWorldsDirectory();
+			string[] files = Directory.GetFiles(folder, "*.pworld");
+			Array.Sort(files, (a, b) => File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
+			return files;
+		}
+		catch
+		{
+			return Array.Empty<string>();
+		}
+	}
+
+	public string SaveCurrentWorldToFile(string customName = null)
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null)
+			return null;
+
+		string raw = string.IsNullOrWhiteSpace(customName)
+			? (string.IsNullOrWhiteSpace(SeedString) ? "World" : SeedString.Trim())
+			: customName.Trim();
+
+		char[] invalid = Path.GetInvalidFileNameChars();
+		var safeChars = new char[raw.Length];
+		for (int i = 0; i < raw.Length; i++)
+		{
+			char ch = raw[i];
+			safeChars[i] = (ch == ' ' || Array.IndexOf(invalid, ch) >= 0) ? '_' : ch;
+		}
+
+		string folder = GetSavedWorldsDirectory();
+		string fileName = $"{new string(safeChars)}_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.pworld";
+		string fullPath = Path.Combine(folder, fileName);
+
+		var sw = Stopwatch.StartNew();
+		WorldMapSerializer.SaveToFile(fullPath, CurrentWorld.worldData, SeedString);
+		sw.Stop();
+
+		Debug.Log($"[WorldGenerator] Saved world ({CurrentWorld.worldData.NumCells:N0} cells) to {fullPath} in {sw.ElapsedMilliseconds} ms.");
+		return fullPath;
+	}
+
+	public bool LoadWorldFromFile(string filePath)
+	{
+		if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+			return false;
+
+		try
+		{
+			CloseRegionalPreview();
+			ClearSelection();
+			EditEngine.ClearHistory();
+
+			var sw = Stopwatch.StartNew();
+			WorldMapData loaded = WorldMapSerializer.LoadFromFile(filePath, out string seedLabel);
+			DualMesh mesh = loaded.Mesh;
+			WorldGenerationConfig cfg = loaded.Config;
+
+			if (CurrentWorld == null)
+				CurrentWorld = new World();
+
+			int mapWidth = Mathf.Max(256, (int)cfg.WorldWidth);
+			int mapHeight = Mathf.Max(256, (int)cfg.WorldHeight);
+			_lastRenderSize = new Vector2Int(mapWidth, mapHeight);
+			if (mapDisplay != null)
+				mapDisplay.UpdateMapDisplayRatio(mapWidth, mapHeight);
+
+			EnsureVectorMapRenderer();
+			if (_cachedFilledMesh != null) Destroy(_cachedFilledMesh);
+			_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, ProjectionMode, duplicateSeamCells: mesh.IsCylindrical);
+			_vectorMapRenderer.SetProjectionMode(ProjectionMode);
+
+			SeedString = string.IsNullOrWhiteSpace(seedLabel) ? Path.GetFileNameWithoutExtension(filePath) : seedLabel;
+			Preset = cfg.Preset;
+			TargetNumberOfCells = cfg.TargetNumCells;
+			NumberOfTectonicPlates = cfg.NumTectonicPlates;
+			NumberOfContinents = cfg.NumContinents;
+			WorldLandmassPercentage = cfg.LandToWaterRatio;
+			CoastlineRoughness = cfg.CoastlineRoughness;
+			IslandArcStrength = cfg.IslandArcStrength;
+			RainfallIntensity = cfg.RainfallIntensity;
+			FluvialErosionStrength = cfg.FluvialErosionStrength;
+			GlaciationIntensity = cfg.GlaciationIntensity;
+			ArchipelagoDensity = cfg.ArchipelagoDensity;
+			ImpactCraterFrequency = cfg.ImpactCraterFrequency;
+			IncludeFantasyResources = cfg.IncludeFantasyResources;
+			TargetLandProvinces = cfg.TargetLandProvinces;
+			NumCivilizations = cfg.NumCivilizations;
+			ConsolidatePolarCaps = cfg.ConsolidatePolarCaps;
+			PolarCordonLatitude = cfg.PolarCordonLatitude;
+
+			CurrentWorld.worldData = loaded;
+			sw.Stop();
+			LastGenerationMs = sw.ElapsedMilliseconds;
+
+			Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(loaded, MapViewMode, ShouldHidePolarCaps());
+			_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
+			_vectorMapRenderer.SetOverlays(loaded, OverlayOptions);
+
+			Debug.Log($"[WorldGenerator] Loaded world '{SeedString}' ({mesh.NumCells:N0} cells) from {filePath} in {LastGenerationMs} ms.");
+			WorldEvents.BroadcastWorldMapGenerationFinished();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			Debug.LogError($"[WorldGenerator] Failed to load .pworld file '{filePath}': {ex.Message}");
+			return false;
+		}
+	}
+
+	#endregion
+
+	#region Interactive Map Sculpting & Regional 3D / Flat Preview
+
+	public void BeginBrushStroke()
+	{
+		EditEngine.BeginStroke();
+	}
+
+	public int ApplyBrushAtCell(int cellId)
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null) return 0;
+		int modified = EditEngine.ApplyBrush(CurrentWorld.worldData, cellId, BrushSettings);
+		if (modified > 0)
+		{
+			RefreshBaseMapView();
+		}
+		return modified;
+	}
+
+	public void EndBrushStroke()
+	{
+		if (EditEngine.EndStroke())
+		{
+			RefreshOverlays();
+		}
+	}
+
+	public bool UndoMapEdit()
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null) return false;
+		if (!EditEngine.Undo(CurrentWorld.worldData)) return false;
+		RefreshBaseMapView();
+		RefreshOverlays();
+		return true;
+	}
+
+	public bool RedoMapEdit()
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null) return false;
+		if (!EditEngine.Redo(CurrentWorld.worldData)) return false;
+		RefreshBaseMapView();
+		RefreshOverlays();
+		return true;
+	}
+
+	public void RecomputeGeographyAfterEdits()
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null) return;
+		var sw = Stopwatch.StartNew();
+		EditEngine.RecomputeGeography(CurrentWorld.worldData, preserveManualBiomes: true);
+		sw.Stop();
+		LastGenerationMs = sw.ElapsedMilliseconds;
+
+		RefreshBaseMapView();
+		RefreshOverlays();
+		WorldEvents.BroadcastWorldMapGenerationFinished();
+		if (SelectedCellId >= 0)
+			WorldEvents.BroadcastMapCellSelected(SelectedCellId);
+		Debug.Log($"[WorldGenerator] Re-simulated coastlines, rivers, biomes & provinces after manual edits in {sw.ElapsedMilliseconds} ms.");
+	}
+
+	private void EnsureRegionalPreview()
+	{
+		if (RegionalPreview != null) return;
+		RegionalPreview = FindAnyObjectByType<RegionalMapPreviewController>();
+		if (RegionalPreview == null)
+		{
+			var go = new GameObject("RegionalMapPreviewController");
+			RegionalPreview = go.AddComponent<RegionalMapPreviewController>();
+		}
+	}
+
+	public void OpenRegionalPreview(int centerCellId, bool startIn3D = true, float angularRadiusDeg = 18f)
+	{
+		if (CurrentWorld == null || CurrentWorld.worldData == null) return;
+		EnsureRegionalPreview();
+
+		int targetCell = centerCellId;
+		if (targetCell < 0 || targetCell >= CurrentWorld.worldData.NumCells)
+		{
+			targetCell = SelectedCellId >= 0 ? SelectedCellId : FindBestMountainRegionCenter(CurrentWorld.worldData);
+		}
+
+		// Close sculpting brush while inspecting regional 3D view
+		RegionalPreview.OpenRegion(CurrentWorld.worldData, targetCell, startIn3D, angularRadiusDeg, MapViewMode);
+		OnRegionalPreviewToggled?.Invoke(true);
+	}
+
+	public void CloseRegionalPreview()
+	{
+		if (RegionalPreview == null || !RegionalPreview.IsActive) return;
+		RegionalPreview.CloseRegion();
+		OnRegionalPreviewToggled?.Invoke(false);
+	}
+
+	private static int FindBestMountainRegionCenter(WorldMapData data)
+	{
+		int bestCell = 0;
+		float bestScore = -10f;
+		for (int c = 0; c < data.NumCells; c++)
+		{
+			if (!data.CellIsLand[c] || data.CellIsPolarCordoned[c]) continue;
+			float score = data.CellElevation[c] + (data.CellCoastDistance[c] <= 4 ? 0.15f : 0f);
+			if (score > bestScore)
+			{
+				bestScore = score;
+				bestCell = c;
+			}
+		}
+		return bestCell;
+	}
+
+	#endregion
 
 	/// <summary>Rebuilds the live GPU vector overlays (boundaries, arrows, ancient sutures, hotspots, wireframe).</summary>
 	public void RefreshOverlays()

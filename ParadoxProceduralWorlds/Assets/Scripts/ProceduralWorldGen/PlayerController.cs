@@ -188,6 +188,11 @@ public partial class PlayerController : MonoBehaviour
         if (Mouse.current == null)
             return;
 
+        // Yield camera controls when the Local Regional 2D / 3D Eroded Terrain Preview is active
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg != null && wg.RegionalPreview != null && wg.RegionalPreview.IsActive)
+            return;
+
         if (_isGlobeMode)
         {
             HandleGlobeKeyboardOrbit();
@@ -357,8 +362,9 @@ public partial class PlayerController : MonoBehaviour
     private void HandleGlobeMouseOrbit()
     {
         Vector2 mousePos = Mouse.current.position.ReadValue();
-        bool leftPressed = Mouse.current.leftButton.wasPressedThisFrame;
-        bool midPressed = Mouse.current.middleButton.wasPressedThisFrame;
+        bool sculpting = WorldGenerator.WorldGeneratorInstance != null && WorldGenerator.WorldGeneratorInstance.IsSculptingToolActive;
+        bool leftPressed = !sculpting && Mouse.current.leftButton.wasPressedThisFrame;
+        bool midPressed = Mouse.current.middleButton.wasPressedThisFrame || (sculpting && Mouse.current.rightButton.wasPressedThisFrame);
 
         if (leftPressed || midPressed)
         {
@@ -378,7 +384,9 @@ public partial class PlayerController : MonoBehaviour
             }
         }
 
-        bool buttonHeld = Mouse.current.leftButton.isPressed || Mouse.current.middleButton.isPressed;
+        bool buttonHeld = (!sculpting && Mouse.current.leftButton.isPressed) ||
+                          Mouse.current.middleButton.isPressed ||
+                          (sculpting && Mouse.current.rightButton.isPressed);
         if (_isPointerDownOnMap && buttonHeld)
         {
             if (!_isDragging && Vector2.Distance(mousePos, _mouseDownPos) >= dragThresholdPixels)
@@ -496,8 +504,9 @@ public partial class PlayerController : MonoBehaviour
     private void HandleMousePan()
     {
         Vector2 mousePos = Mouse.current.position.ReadValue();
-        bool leftPressed = Mouse.current.leftButton.wasPressedThisFrame;
-        bool midPressed = Mouse.current.middleButton.wasPressedThisFrame;
+        bool sculpting = WorldGenerator.WorldGeneratorInstance != null && WorldGenerator.WorldGeneratorInstance.IsSculptingToolActive;
+        bool leftPressed = !sculpting && Mouse.current.leftButton.wasPressedThisFrame;
+        bool midPressed = Mouse.current.middleButton.wasPressedThisFrame || (sculpting && Mouse.current.rightButton.wasPressedThisFrame);
 
         if (leftPressed || midPressed)
         {
@@ -517,7 +526,9 @@ public partial class PlayerController : MonoBehaviour
             }
         }
 
-        bool buttonHeld = Mouse.current.leftButton.isPressed || Mouse.current.middleButton.isPressed;
+        bool buttonHeld = (!sculpting && Mouse.current.leftButton.isPressed) ||
+                          Mouse.current.middleButton.isPressed ||
+                          (sculpting && Mouse.current.rightButton.isPressed);
         if (_isPointerDownOnMap && buttonHeld)
         {
             if (!_isDragging && Vector2.Distance(mousePos, _mouseDownPos) >= dragThresholdPixels)

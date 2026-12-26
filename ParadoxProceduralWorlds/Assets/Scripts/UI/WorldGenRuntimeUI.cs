@@ -19,6 +19,9 @@ using UnityEngine.UI;
 /// - Right Panel: Cell Debug Inspector showing Cell ID, crust type, elevation, plate velocity &amp; boundary info,
 ///   ancient orogeny, hotspot intensity, and clickable Neighbor Cell buttons.
 /// </summary>
+#if UNITY_6000_7_OR_NEWER
+[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
 public class WorldGenRuntimeUI : MonoBehaviour
 {
     private Font _font;
@@ -85,6 +88,53 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Toggle _toggleWireframe;
     private Text _statsText;
 
+    // Save/Load, Map Sculpting & Regional 3D Preview controls
+    private Dropdown _savedWorldsDropdown;
+    private string[] _savedWorldPaths = Array.Empty<string>();
+    private Dropdown _brushToolDropdown;
+    private Slider _brushRadiusSlider;
+    private Text _brushRadiusValueText;
+    private Slider _brushStrengthSlider;
+    private Text _brushStrengthValueText;
+    private Dropdown _brushBiomeDropdown;
+    private Text _brushHintText;
+
+    private GameObject _regionalPanel;
+    private Text _regionalHeaderText;
+    private Text _regionalInfoText;
+    private Slider _regRadiusSlider;
+    private Text _regRadiusValText;
+    private Slider _regErosionSlider;
+    private Text _regErosionValText;
+    private Slider _regGullyScaleSlider;
+    private Text _regGullyScaleValText;
+    private Slider _regDetailSlider;
+    private Text _regDetailValText;
+    private Slider _regRoundingSlider;
+    private Text _regRoundingValText;
+    private Slider _regHeightSlider;
+    private Text _regHeightValText;
+    private Slider _regSunSlider;
+    private Text _regSunValText;
+
+    private static readonly BiomeType[] PaintableBiomes =
+    {
+        BiomeType.TemperateForest,
+        BiomeType.TemperateGrassland,
+        BiomeType.TemperateRainforest,
+        BiomeType.BorealForest,
+        BiomeType.Tundra,
+        BiomeType.IceCap,
+        BiomeType.Mediterranean,
+        BiomeType.Desert,
+        BiomeType.Savanna,
+        BiomeType.TropicalDryForest,
+        BiomeType.TropicalRainforest,
+        BiomeType.ColdSteppe,
+        BiomeType.AlpineMountain,
+        BiomeType.Wetland
+    };
+
     private BeaverLoadingOverlay _loadingOverlay;
     private WorldMapLabelManager _labelManager;
 
@@ -135,6 +185,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         BuildCanvas();
         BuildSettingsPanel();
         BuildCellInspectorPanel();
+        BuildRegionalPreviewPanel();
 
         _loadingOverlay = gameObject.AddComponent<BeaverLoadingOverlay>();
         _loadingOverlay.BuildUI(_canvas.transform, _font);
@@ -142,7 +193,19 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _labelManager = gameObject.AddComponent<WorldMapLabelManager>();
         _labelManager.Initialize(_canvas.transform, _font);
 
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg != null)
+            wg.OnRegionalPreviewToggled += HandleRegionalPreviewToggled;
+
+        RefreshSavedWorldsDropdown();
         SyncControlsFromWorldGenerator();
+    }
+
+    private void OnDestroy()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg != null)
+            wg.OnRegionalPreviewToggled -= HandleRegionalPreviewToggled;
     }
 
     private static void EnsureEventSystem()
@@ -423,6 +486,76 @@ public class WorldGenRuntimeUI : MonoBehaviour
         // Bold Color-Coded Boundary & Feature Legend
         BuildLegend(_settingsBody.transform);
 
+        // Interactive Map Sculpting & Painting Tools
+        CreateSectionHeader(_settingsBody.transform, "Map Sculpting & Painting");
+        _brushToolDropdown = CreateLabeledDropdown(
+            _settingsBody.transform,
+            "Brush Tool",
+            new[]
+            {
+                "Inspect (Off)",
+                "Raise Terrain",
+                "Lower Terrain",
+                "Smooth Terrain",
+                "Paint Land",
+                "Paint Ocean / Strait",
+                "Paint Mountains",
+                "Paint Biome"
+            },
+            OnBrushToolChanged);
+
+        (_brushRadiusSlider, _brushRadiusValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Brush Radius", 10f, 140f, 48f, wholeNumbers: true,
+            val =>
+            {
+                _brushRadiusValueText.text = $"{Mathf.RoundToInt(val)}";
+                SyncBrushSettingsToWorldGenerator();
+            });
+
+        (_brushStrengthSlider, _brushStrengthValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Brush Strength", 10f, 100f, 35f, wholeNumbers: true,
+            val =>
+            {
+                _brushStrengthValueText.text = $"{Mathf.RoundToInt(val)}%";
+                SyncBrushSettingsToWorldGenerator();
+            });
+
+        var biomeNames = new string[PaintableBiomes.Length];
+        for (int i = 0; i < PaintableBiomes.Length; i++) biomeNames[i] = PaintableBiomes[i].ToString();
+        _brushBiomeDropdown = CreateLabeledDropdown(
+            _settingsBody.transform,
+            "Biome Brush",
+            biomeNames,
+            _ => SyncBrushSettingsToWorldGenerator());
+
+        GameObject editBtnRow = CreateHorizontalRow(_settingsBody.transform, "EditBtnRow", 24f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(editBtnRow.transform, "Undo", SecondaryBtn, 54f, 24f, OnUndoClicked);
+        CreateButton(editBtnRow.transform, "Redo", SecondaryBtn, 54f, 24f, OnRedoClicked);
+        CreateButton(editBtnRow.transform, "Re-Sim Rivers & Biomes", new Color(0.20f, 0.48f, 0.42f, 1.0f), 0f, 24f, OnReSimAfterEditsClicked, flexWidth: 1f);
+
+        _brushHintText = CreateLabel(_settingsBody.transform, "Select a brush to sculpt (Left-drag paint, Right/Mid pan).", 10, FontStyle.Italic, TextMuted, preferredHeight: 16f);
+
+        // Regional 2D / 3D Eroded Preview quick launcher
+        CreateSectionHeader(_settingsBody.transform, "Regional Map & 3D Erosion Preview");
+        GameObject regBtnRow = CreateHorizontalRow(_settingsBody.transform, "RegionalBtnRow", 26f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(regBtnRow.transform, "3D Eroded Preview", new Color(0.56f, 0.36f, 0.18f, 1.0f), 0f, 26f, () => OnOpenRegionalClicked(startIn3D: true), flexWidth: 1f);
+        CreateButton(regBtnRow.transform, "Flat Regional Map", new Color(0.24f, 0.42f, 0.62f, 1.0f), 0f, 26f, () => OnOpenRegionalClicked(startIn3D: false), flexWidth: 1f);
+
+        // Save / Load Worlds (.pworld)
+        CreateSectionHeader(_settingsBody.transform, "Save / Load Worlds (.pworld)");
+        GameObject saveRow = CreateHorizontalRow(_settingsBody.transform, "SaveRow", 24f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(saveRow.transform, "Save World", new Color(0.22f, 0.50f, 0.32f, 1.0f), 0f, 24f, OnSaveWorldClicked, flexWidth: 1f);
+        CreateButton(saveRow.transform, "Refresh", SecondaryBtn, 62f, 24f, RefreshSavedWorldsDropdown);
+
+        _savedWorldsDropdown = CreateLabeledDropdown(
+            _settingsBody.transform,
+            "Saved",
+            new[] { "(No saved worlds)" },
+            null);
+
+        GameObject loadRow = CreateHorizontalRow(_settingsBody.transform, "LoadRow", 24f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(loadRow.transform, "Load Selected World", AccentBtn, 0f, 24f, OnLoadWorldClicked, flexWidth: 1f);
+
         // Pinned footer: Generate / Fit / Screenshot + Live Stats (always reachable without scrolling)
         _settingsFooter = CreatePanel(panel.transform, "SettingsFooter", new Color(0.07f, 0.09f, 0.13f, 0.96f));
         var footerVlg = _settingsFooter.AddComponent<VerticalLayoutGroup>();
@@ -552,6 +685,10 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _inspectorPanel.SetActive(false);
         });
 
+        GameObject inspRegRow = CreateHorizontalRow(_inspectorPanel.transform, "InspectorRegionRow", 24f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(inspRegRow.transform, "3D Eroded View", new Color(0.56f, 0.36f, 0.18f, 1.0f), 0f, 24f, () => OnOpenRegionalClicked(startIn3D: true), flexWidth: 1f);
+        CreateButton(inspRegRow.transform, "Flat Regional", new Color(0.24f, 0.42f, 0.62f, 1.0f), 0f, 24f, () => OnOpenRegionalClicked(startIn3D: false), flexWidth: 1f);
+
         _inspectorBody = CreateLabel(_inspectorPanel.transform, "Click any cell on the map to inspect it.", 12, FontStyle.Normal, TextLight);
         _inspectorBody.supportRichText = true;
         _inspectorBody.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -569,6 +706,241 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _neighborButtonsRoot = gridObj.transform;
 
         _inspectorPanel.SetActive(false);
+    }
+
+    private void BuildRegionalPreviewPanel()
+    {
+        _regionalPanel = CreatePanel(_canvas.transform, "RegionalPreviewPanel", PanelBg);
+        RectTransform rt = _regionalPanel.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(1f, 1f);
+        rt.anchorMax = new Vector2(1f, 1f);
+        rt.pivot = new Vector2(1f, 1f);
+        rt.anchoredPosition = new Vector2(-14f, -14f);
+        rt.sizeDelta = new Vector2(325f, 0f);
+
+        var vlg = _regionalPanel.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(10, 10, 8, 10);
+        vlg.spacing = 5f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        var csf = _regionalPanel.AddComponent<ContentSizeFitter>();
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        GameObject header = CreateHorizontalRow(_regionalPanel.transform, "RegHeader", 28f, HeaderBg, new RectOffset(8, 6, 4, 4));
+        _regionalHeaderText = CreateLabel(header.transform, "Regional 3D Preview", 13, FontStyle.Bold, TextLight, flexWidth: 1f);
+        CreateButton(header.transform, "Back (Esc)", new Color(0.62f, 0.24f, 0.24f, 1.0f), 78f, 22f, () =>
+        {
+            WorldGenerator.WorldGeneratorInstance?.CloseRegionalPreview();
+        });
+
+        _regionalInfoText = CreateLabel(_regionalPanel.transform, "Lambert Azimuthal Equal-Area • Left-drag Orbit • Right/WASD Pan • Scroll Zoom", 10, FontStyle.Italic, TextMuted, preferredHeight: 28f);
+        _regionalInfoText.horizontalOverflow = HorizontalWrapMode.Wrap;
+
+        GameObject modeRow = CreateHorizontalRow(_regionalPanel.transform, "RegModeRow", 25f, Color.clear, new RectOffset(0, 0, 0, 0));
+        CreateButton(modeRow.transform, "3D Eroded Terrain", new Color(0.56f, 0.36f, 0.18f, 1.0f), 0f, 25f, () => SetRegionalSubMode(true), flexWidth: 1f);
+        CreateButton(modeRow.transform, "Flat 2D Regional", new Color(0.24f, 0.42f, 0.62f, 1.0f), 0f, 25f, () => SetRegionalSubMode(false), flexWidth: 1f);
+
+        (_regRadiusSlider, _regRadiusValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Region Radius (deg)", 6f, 45f, 18f, wholeNumbers: true,
+            val =>
+            {
+                _regRadiusValText.text = $"{Mathf.RoundToInt(val)}°";
+                var wg = WorldGenerator.WorldGeneratorInstance;
+                if (!_suppressCallbacks && wg != null && wg.RegionalPreview != null && wg.CurrentWorld?.worldData != null)
+                {
+                    wg.RegionalPreview.SetAngularRadius(wg.CurrentWorld.worldData, val, wg.MapViewMode);
+                    UpdateRegionalInfoText();
+                }
+            });
+
+        CreateSectionHeader(_regionalPanel.transform, "Runevision Erosion Filter (Phacelle)");
+
+        (_regErosionSlider, _regErosionValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Erosion Strength", 0f, 120f, 58f, wholeNumbers: true,
+            val => { _regErosionValText.text = $"{Mathf.RoundToInt(val)}%"; PushRegionalErosionParams(); });
+
+        (_regGullyScaleSlider, _regGullyScaleValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Gully Scale", 3f, 28f, 11f, wholeNumbers: true,
+            val => { _regGullyScaleValText.text = $"{Mathf.RoundToInt(val)}"; PushRegionalErosionParams(); });
+
+        (_regDetailSlider, _regDetailValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Branching Detail", 20f, 260f, 125f, wholeNumbers: true,
+            val => { _regDetailValText.text = $"{val / 100f:F2}"; PushRegionalErosionParams(); });
+
+        (_regRoundingSlider, _regRoundingValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Ridge Rounding", 0f, 100f, 25f, wholeNumbers: true,
+            val => { _regRoundingValText.text = $"{Mathf.RoundToInt(val)}%"; PushRegionalErosionParams(); });
+
+        (_regHeightSlider, _regHeightValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Vertical Exaggeration", 40f, 480f, 230f, wholeNumbers: true,
+            val => { _regHeightValText.text = $"{val / 100f:F1}x"; PushRegionalErosionParams(); });
+
+        (_regSunSlider, _regSunValText) = CreateLabeledSlider(
+            _regionalPanel.transform, "Sun Azimuth", 0f, 360f, 42f, wholeNumbers: true,
+            val => { _regSunValText.text = $"{Mathf.RoundToInt(val)}°"; PushRegionalErosionParams(); });
+
+        _regionalPanel.SetActive(false);
+    }
+
+    private void OnBrushToolChanged(int index)
+    {
+        SyncBrushSettingsToWorldGenerator();
+        if (_brushHintText != null)
+        {
+            _brushHintText.text = index == 0
+                ? "Inspect mode: Left-click cells, Left-drag to pan/orbit."
+                : "Sculpt active: Left-drag to paint • Right/Mid-drag to pan.";
+        }
+    }
+
+    private void SyncBrushSettingsToWorldGenerator()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || _brushToolDropdown == null) return;
+
+        int bIdx = Mathf.Clamp(_brushBiomeDropdown != null ? _brushBiomeDropdown.value : 0, 0, PaintableBiomes.Length - 1);
+        wg.BrushSettings = new MapBrushSettings
+        {
+            Tool = (MapBrushTool)_brushToolDropdown.value,
+            RadiusWorld = _brushRadiusSlider != null ? _brushRadiusSlider.value : 48f,
+            Strength = (_brushStrengthSlider != null ? _brushStrengthSlider.value : 35f) / 100f,
+            TargetBiome = PaintableBiomes[bIdx]
+        };
+    }
+
+    private void OnUndoClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg != null && wg.UndoMapEdit() && _statsText != null)
+            _statsText.text = $"Undid brush stroke (Undo stack: {wg.EditEngine.UndoCount})";
+    }
+
+    private void OnRedoClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg != null && wg.RedoMapEdit() && _statsText != null)
+            _statsText.text = $"Redid brush stroke (Redo stack: {wg.EditEngine.RedoCount})";
+    }
+
+    private void OnReSimAfterEditsClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+        wg.RecomputeGeographyAfterEdits();
+        if (_statsText != null)
+            _statsText.text = $"Re-simulated rivers, lakes, biomes & provinces ({wg.LastGenerationMs} ms)";
+    }
+
+    private void OnSaveWorldClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+        string path = wg.SaveCurrentWorldToFile();
+        RefreshSavedWorldsDropdown();
+        if (!string.IsNullOrEmpty(path) && _statsText != null)
+            _statsText.text = $"Saved world:\n{Path.GetFileName(path)}";
+    }
+
+    private void RefreshSavedWorldsDropdown()
+    {
+        if (_savedWorldsDropdown == null) return;
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        _savedWorldPaths = wg != null ? wg.ListSavedWorldFiles() : Array.Empty<string>();
+
+        _savedWorldsDropdown.ClearOptions();
+        if (_savedWorldPaths.Length == 0)
+        {
+            _savedWorldsDropdown.AddOptions(new List<string> { "(No saved worlds)" });
+        }
+        else
+        {
+            var labels = new List<string>(_savedWorldPaths.Length);
+            for (int i = 0; i < _savedWorldPaths.Length; i++)
+                labels.Add(Path.GetFileNameWithoutExtension(_savedWorldPaths[i]));
+            _savedWorldsDropdown.AddOptions(labels);
+        }
+        _savedWorldsDropdown.value = 0;
+        _savedWorldsDropdown.RefreshShownValue();
+    }
+
+    private void OnLoadWorldClicked()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || _savedWorldPaths == null || _savedWorldPaths.Length == 0 || _savedWorldsDropdown == null)
+            return;
+
+        int idx = Mathf.Clamp(_savedWorldsDropdown.value, 0, _savedWorldPaths.Length - 1);
+        string path = _savedWorldPaths[idx];
+        if (wg.LoadWorldFromFile(path) && _statsText != null)
+            _statsText.text = $"Loaded {Path.GetFileName(path)} ({wg.LastGenerationMs} ms)";
+    }
+
+    private void OnOpenRegionalClicked(bool startIn3D)
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+        float radius = _regRadiusSlider != null ? _regRadiusSlider.value : 18f;
+        wg.OpenRegionalPreview(wg.SelectedCellId, startIn3D, radius);
+    }
+
+    private void SetRegionalSubMode(bool enable3D)
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || wg.RegionalPreview == null) return;
+        wg.RegionalPreview.Set3DMode(enable3D);
+        UpdateRegionalInfoText();
+    }
+
+    private void PushRegionalErosionParams()
+    {
+        if (_suppressCallbacks) return;
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || wg.RegionalPreview == null) return;
+
+        wg.RegionalPreview.SetErosionParameters(
+            _regErosionSlider.value / 100f,
+            _regGullyScaleSlider.value,
+            _regDetailSlider.value / 100f,
+            _regRoundingSlider.value / 100f,
+            _regHeightSlider.value / 100f,
+            _regSunSlider.value);
+    }
+
+    private void HandleRegionalPreviewToggled(bool active)
+    {
+        if (_regionalPanel != null)
+            _regionalPanel.SetActive(active);
+        if (_inspectorPanel != null && active)
+            _inspectorPanel.SetActive(false);
+        if (_labelManager != null)
+            _labelManager.SetVisible(!active && _toggleMapLabels != null && _toggleMapLabels.isOn);
+
+        if (active)
+        {
+            PushRegionalErosionParams();
+            UpdateRegionalInfoText();
+        }
+    }
+
+    private void UpdateRegionalInfoText()
+    {
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null || wg.RegionalPreview == null || wg.RegionalPreview.CurrentPatch == null) return;
+        var p = wg.RegionalPreview.CurrentPatch;
+        string ns = p.CenterLatDeg >= 0 ? "N" : "S";
+        string ew = p.CenterLonDeg >= 0 ? "E" : "W";
+        if (_regionalHeaderText != null)
+            _regionalHeaderText.text = wg.RegionalPreview.Is3DMode ? "3D Eroded Terrain Preview" : "Flat Regional Map (Equal-Area)";
+        if (_regionalInfoText != null)
+        {
+            string controls = wg.RegionalPreview.Is3DMode
+                ? "Left-drag Orbit • Right/WASD Pan • Scroll Zoom"
+                : "Left-drag / WASD Pan • Scroll Zoom";
+            _regionalInfoText.text = $"Center Cell #{p.CenterCellId} ({Math.Abs(p.CenterLatDeg):F1}°{ns}, {Math.Abs(p.CenterLonDeg):F1}°{ew}) • ±{p.AngularRadiusDeg:F0}°\n{controls}";
+        }
     }
 
     private void HandleCellSelected(int cellId)

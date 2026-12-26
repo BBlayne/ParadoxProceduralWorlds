@@ -28,6 +28,9 @@ public class MapCellDebugHighlight : MonoBehaviour
     [SerializeField] private Texture2D sourceTexture;
 
     private bool _bActive;
+    private bool _isSculptStrokeActive;
+    private int _lastSculptCell = -1;
+    private float _nextSculptStampTime;
     private readonly List<RaycastResult> _raycastResults = new List<RaycastResult>(16);
 
     private void OnEnable()
@@ -82,28 +85,80 @@ public class MapCellDebugHighlight : MonoBehaviour
         if (!_bActive || Mouse.current == null)
             return;
 
-        // Trigger selection on Left-Click RELEASE only when the user clicked without panning/orbiting
-        if (Mouse.current.leftButton.wasReleasedThisFrame && !PlayerController.IsDraggingOrDragged)
-        {
-            TryPickCell();
-        }
-    }
-
-    private void TryPickCell()
-    {
-        if (eventSystem == null)
-            eventSystem = EventSystem.current;
-        if (eventSystem == null)
-            return;
-
         var worldGen = WorldGenerator.WorldGeneratorInstance;
         if (worldGen == null || worldGen.CurrentWorld == null || worldGen.CurrentWorld.DualMesh == null)
             return;
 
+        if (worldGen.RegionalPreview != null && worldGen.RegionalPreview.IsActive)
+        {
+            if (_isSculptStrokeActive)
+            {
+                worldGen.EndBrushStroke();
+                _isSculptStrokeActive = false;
+            }
+            return;
+        }
+
+        // Interactive Sculpt / Paint Brush mode (Left-drag paints; Right/Middle-drag pans)
+        if (worldGen.IsSculptingToolActive)
+        {
+            if (Mouse.current.leftButton.wasPressedThisFrame)
+            {
+                int cell = PickCellUnderMouse(worldGen);
+                if (cell >= 0)
+                {
+                    worldGen.BeginBrushStroke();
+                    _isSculptStrokeActive = true;
+                    worldGen.ApplyBrushAtCell(cell);
+                    _lastSculptCell = cell;
+                    _nextSculptStampTime = Time.unscaledTime + 0.045f;
+                }
+            }
+            else if (_isSculptStrokeActive && Mouse.current.leftButton.isPressed)
+            {
+                int cell = PickCellUnderMouse(worldGen);
+                if (cell >= 0 && (cell != _lastSculptCell || Time.unscaledTime >= _nextSculptStampTime))
+                {
+                    worldGen.ApplyBrushAtCell(cell);
+                    _lastSculptCell = cell;
+                    _nextSculptStampTime = Time.unscaledTime + 0.045f;
+                }
+            }
+            else if (_isSculptStrokeActive && !Mouse.current.leftButton.isPressed)
+            {
+                worldGen.EndBrushStroke();
+                _isSculptStrokeActive = false;
+                _lastSculptCell = -1;
+            }
+            return;
+        }
+
+        if (_isSculptStrokeActive)
+        {
+            worldGen.EndBrushStroke();
+            _isSculptStrokeActive = false;
+        }
+
+        // Trigger selection on Left-Click RELEASE only when the user clicked without panning/orbiting
+        if (Mouse.current.leftButton.wasReleasedThisFrame && !PlayerController.IsDraggingOrDragged)
+        {
+            int picked = PickCellUnderMouse(worldGen);
+            if (picked >= 0)
+                worldGen.SelectCell(picked);
+        }
+    }
+
+    private int PickCellUnderMouse(WorldGenerator worldGen)
+    {
+        if (eventSystem == null)
+            eventSystem = EventSystem.current;
+        if (eventSystem == null)
+            return -1;
+
         if (targetCamera == null)
             targetCamera = Camera.main;
         if (targetCamera == null)
-            return;
+            return -1;
 
         Vector2 screenPos = Mouse.current.position.ReadValue();
         var pointerData = new PointerEventData(eventSystem) { position = screenPos };
@@ -119,7 +174,7 @@ public class MapCellDebugHighlight : MonoBehaviour
             if (go == null) continue;
             if (mapImg != null && go == mapImg.gameObject)
                 break;
-            return;
+            return -1;
         }
 
         // 3D Interactive Globe picking via analytical ray-sphere intersection!
@@ -130,30 +185,25 @@ public class MapCellDebugHighlight : MonoBehaviour
             float b = Vector3.Dot(ray.origin, ray.direction);
             float c = Vector3.Dot(ray.origin, ray.origin) - r * r;
             float disc = b * b - c;
-            if (disc < 0f) return;
+            if (disc < 0f) return -1;
 
             float t = -b - Mathf.Sqrt(disc);
-            if (t <= 0f) return;
+            if (t <= 0f) return -1;
 
             Vector3 hit = ray.origin + ray.direction * t;
             DualMesh mesh = worldGen.CurrentWorld.DualMesh;
-            int cellId = mesh.IsSpherical
+            return mesh.IsSpherical
                 ? mesh.FindNearestCell3D(new Point3D(hit.x, hit.y, hit.z))
                 : mesh.FindNearestCell(MapProjection.SphereToMap(hit.x, hit.y, hit.z, mesh.WorldWidth, mesh.WorldHeight));
-            if (cellId >= 0)
-                worldGen.SelectCell(cellId);
-            return;
         }
 
         // 2D Map picking (Equirectangular, Equal Earth, Goode Homolosine)
         if (mapImg == null || _raycastResults.Count == 0)
-            return;
+            return -1;
 
         if (!MapUtils.ScreenToUV(mapImg, screenPos, targetCamera, out Vector2 uv))
-            return;
+            return -1;
 
-        int picked = worldGen.GetDualMeshCellFromUV(uv);
-        if (picked >= 0)
-            worldGen.SelectCell(picked);
+        return worldGen.GetDualMeshCellFromUV(uv);
     }
 }

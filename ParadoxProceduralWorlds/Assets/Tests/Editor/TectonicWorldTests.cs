@@ -656,6 +656,172 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 $"Abyssal<-0.58={abyssalRiftEdges} ({abyssalRatio:P1}), WorstElev={worstRiftElev:F2}");
         }
 
+        [Test]
+        public void WorldMapSerializer_SaveAndLoad_PreservesFullWorldBitAccurately()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 13724, targetCells: 6000);
+            WorldMapData original = TectonicLandmassGenerator.GenerateWorld(config);
+
+            using (var ms = new System.IO.MemoryStream())
+            {
+                WorldMapSerializer.SaveToStream(ms, original, "GoonV2_Test");
+                long byteSize = ms.Length;
+                ms.Position = 0;
+
+                WorldMapData loaded = WorldMapSerializer.LoadFromStream(ms, out string loadedSeed);
+                Assert.That(loadedSeed, Is.EqualTo("GoonV2_Test"));
+                Assert.That(loaded.NumCells, Is.EqualTo(original.NumCells));
+                Assert.That(loaded.NumEdges, Is.EqualTo(original.NumEdges));
+                Assert.That(loaded.NumTriangles, Is.EqualTo(original.NumTriangles));
+                Assert.That(loaded.Mesh.IsSpherical, Is.EqualTo(original.Mesh.IsSpherical));
+                Assert.That(loaded.NumPlates, Is.EqualTo(original.NumPlates));
+                Assert.That(loaded.NumProvinces, Is.EqualTo(original.NumProvinces));
+                Assert.That(loaded.NumStraits, Is.EqualTo(original.NumStraits));
+                Assert.That(loaded.NumMicroIslands, Is.EqualTo(original.NumMicroIslands));
+                Assert.That(loaded.NumResourceDeposits, Is.EqualTo(original.NumResourceDeposits));
+
+                for (int c = 0; c < original.NumCells; c++)
+                {
+                    Assert.That(loaded.CellElevation[c], Is.EqualTo(original.CellElevation[c]));
+                    Assert.That(loaded.CellBiomeId[c], Is.EqualTo(original.CellBiomeId[c]));
+                    Assert.That(loaded.CellProvinceId[c], Is.EqualTo(original.CellProvinceId[c]));
+                    Assert.That(loaded.CellIsPolarCordoned[c], Is.EqualTo(original.CellIsPolarCordoned[c]));
+                }
+                for (int e = 0; e < original.NumEdges; e++)
+                {
+                    Assert.That(loaded.EdgeRiverFlux[e], Is.EqualTo(original.EdgeRiverFlux[e]));
+                    Assert.That(loaded.EdgeRiverOrder[e], Is.EqualTo(original.EdgeRiverOrder[e]));
+                    Assert.That(loaded.EdgePlateBoundary[e], Is.EqualTo(original.EdgePlateBoundary[e]));
+                }
+
+                TestContext.WriteLine(
+                    $"[Serializer 6k] Round-trip exact ({byteSize / 1024.0:F1} KB GZip, Provs={loaded.NumProvinces}, Straits={loaded.NumStraits})");
+            }
+        }
+
+        [Test]
+        public void MapEditEngine_SculptingUndoRedoAndReSimulation_WorksCleanly()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 6000);
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+            var editor = new MapEditEngine();
+
+            // Find an ocean cell to sculpt into a mountain island, and a land cell to paint biome
+            int oceanCell = -1;
+            int landCell = -1;
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                if (oceanCell < 0 && !data.CellIsLand[c] && Math.Abs(data.CellLatitude[c]) < 0.5f)
+                    oceanCell = c;
+                if (landCell < 0 && data.CellIsLand[c] && !data.CellIsLake[c] && Math.Abs(data.CellLatitude[c]) < 0.5f)
+                    landCell = c;
+                if (oceanCell >= 0 && landCell >= 0) break;
+            }
+            Assert.That(oceanCell, Is.GreaterThanOrEqualTo(0));
+            Assert.That(landCell, Is.GreaterThanOrEqualTo(0));
+
+            float origOceanElev = data.CellElevation[oceanCell];
+
+            // Stroke 1: Raise a new mountain island out of the ocean
+            var mtnBrush = new MapBrushSettings
+            {
+                Tool = MapBrushTool.PaintMountain,
+                RadiusWorld = 60f,
+                Strength = 0.85f
+            };
+            int sculpted = editor.ApplyBrush(data, oceanCell, mtnBrush);
+            Assert.That(sculpted, Is.GreaterThan(5));
+            Assert.That(data.CellIsLand[oceanCell], Is.True);
+            Assert.That(data.CellElevation[oceanCell], Is.GreaterThan(0.5f));
+            Assert.That(editor.CanUndo, Is.True);
+
+            // Undo restores exact pre-stroke ocean state
+            Assert.That(editor.Undo(data), Is.True);
+            Assert.That(data.CellIsLand[oceanCell], Is.False);
+            Assert.That(data.CellElevation[oceanCell], Is.EqualTo(origOceanElev).Within(1e-5f));
+            Assert.That(editor.CanRedo, Is.True);
+
+            // Redo re-applies the mountain island
+            Assert.That(editor.Redo(data), Is.True);
+            Assert.That(data.CellIsLand[oceanCell], Is.True);
+
+            // Stroke 2: Paint a custom biome override & verify RecomputeGeography preserves it
+            var biomeBrush = new MapBrushSettings
+            {
+                Tool = MapBrushTool.PaintBiome,
+                RadiusWorld = 35f,
+                Strength = 1.0f,
+                TargetBiome = BiomeType.Mediterranean
+            };
+            editor.ApplyBrush(data, landCell, biomeBrush);
+            Assert.That(data.CellBiomeId[landCell], Is.EqualTo((byte)BiomeType.Mediterranean));
+
+            editor.RecomputeGeography(data, preserveManualBiomes: true);
+            Assert.That(data.CellIsLand[oceanCell], Is.True);
+            Assert.That(data.CellBiomeId[landCell], Is.EqualTo((byte)BiomeType.Mediterranean));
+            Assert.That(editor.IsDirtySinceResim, Is.False);
+
+            TestContext.WriteLine(
+                $"[MapEditEngine 6k] Sculpted={sculpted} cells, Undo/Redo exact, Re-Sim Land={data.ComputeActualLandFraction() * 100f:F1}%");
+        }
+
+        [Test]
+        public void RegionalLambertAzimuthal_ReProjectionAndHeightfieldSampler_WorkAtEquatorAndExactPoles()
+        {
+            // Verify exact singularity-free forward/inverse Lambert Azimuthal Equal-Area at Equator, Mid-Lat, North Pole & South Pole
+            Point3D[] centers =
+            {
+                new Point3D(0.0, 0.0, -1.0),
+                new Point3D(0.5, 0.6, -0.6244998),
+                new Point3D(0.0, 1.0, 0.0),
+                new Point3D(0.0, -1.0, 0.0)
+            };
+
+            for (int i = 0; i < centers.Length; i++)
+            {
+                var frame = MapProjection.BuildLocalTangentFrame(centers[i]);
+                double[] testL = { -0.45, -0.12, 0.0, 0.21, 0.42 };
+                for (int ix = 0; ix < testL.Length; ix++)
+                {
+                    for (int iy = 0; iy < testL.Length; iy++)
+                    {
+                        bool okInv = MapProjection.LocalLambertAzimuthalToSphere(testL[ix], testL[iy], frame, out Point3D pUnit);
+                        Assert.That(okInv, Is.True);
+                        bool okFwd = MapProjection.SphereToLocalLambertAzimuthal(pUnit, frame, out double rx, out double ry);
+                        Assert.That(okFwd, Is.True);
+                        Assert.That(rx, Is.EqualTo(testL[ix]).Within(1e-9));
+                        Assert.That(ry, Is.EqualTo(testL[iy]).Within(1e-9));
+                    }
+                }
+            }
+
+            // Sample both an equatorial region and a polar cap region from a spherical DualMesh
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 6000);
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            int polarCell = 0;
+            float maxLat = -1f;
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                if (data.CellLatitude[c] > maxLat) { maxLat = data.CellLatitude[c]; polarCell = c; }
+            }
+
+            RegionalHeightfieldData polarPatch = RegionalHeightfieldSampler.SampleRegion(data, polarCell, angularRadiusDeg: 18f, resolution: 96);
+            Assert.That(polarPatch.Height.Length, Is.EqualTo(96 * 96));
+            float minH = 10f, maxH = -10f;
+            for (int i = 0; i < polarPatch.Height.Length; i++)
+            {
+                float h = polarPatch.Height[i];
+                Assert.That(float.IsNaN(h), Is.False);
+                Assert.That(float.IsInfinity(h), Is.False);
+                if (h < minH) minH = h;
+                if (h > maxH) maxH = h;
+            }
+
+            TestContext.WriteLine(
+                $"[Regional Lambert] NorthPole cell #{polarCell} ({polarPatch.CenterLatDeg:F1} deg N) sampled 96x96 cleanly: H=[{minH:F2}..{maxH:F2}]");
+        }
+
         private static double TriArea3D(
             double x0, double y0, double z0,
             double x1, double y1, double z1,

@@ -83,6 +83,35 @@ namespace ProceduralWorldGen.DualMesh
         private int _gridRows;
         private int[] _gridSeedCells;
 
+        /// <summary>
+        /// Reconstructs a <see cref="DualMesh"/> directly from serialized canonical topology arrays
+        /// without re-running triangulation (used by binary .pworld save/load).
+        /// </summary>
+        public static DualMesh FromSerializedTopology(
+            double worldWidth,
+            double worldHeight,
+            bool isCylindrical,
+            Point2D[] cellSites,
+            int[] triangles,
+            int[] halfEdges,
+            sbyte[] halfEdgeWrapX,
+            Point2D[] triangleCentroids,
+            Point3D[] cellSites3D = null,
+            Point3D[] triangleCentroids3D = null)
+        {
+            return new DualMesh(
+                worldWidth,
+                worldHeight,
+                isCylindrical,
+                cellSites,
+                triangles,
+                halfEdges,
+                halfEdgeWrapX,
+                triangleCentroids,
+                cellSites3D,
+                triangleCentroids3D);
+        }
+
         internal DualMesh(
             double worldWidth,
             double worldHeight,
