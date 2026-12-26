@@ -16,6 +16,7 @@ namespace ProceduralWorldGen.Simulation
         PaintBiome = 7
     }
 
+    [Serializable]
     public struct MapBrushSettings
     {
         public MapBrushTool Tool;
