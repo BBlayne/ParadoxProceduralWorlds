@@ -300,7 +300,9 @@ public class VectorWorldMapRenderer : MonoBehaviour
                 _selectionMaterial2D.SetFloat("_MapUnitsPerPixel", exportMupp);
             }
 
-            Matrix4x4 gpuProj = GL.GetGPUProjectionMatrix(projMat, renderIntoTexture: true);
+            // Use renderIntoTexture: false so NDC +Y (North) maps directly to the top of the ReadPixels/PNG output
+            // without a double Y-flip on D3D11/Metal/Vulkan (and preserves front-face Cull Back winding in 3D Globe).
+            Matrix4x4 gpuProj = GL.GetGPUProjectionMatrix(projMat, renderIntoTexture: false);
 
             using (var cmd = new CommandBuffer { name = "CaptureFullMapToPng" })
             {
