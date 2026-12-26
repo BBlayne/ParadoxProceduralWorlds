@@ -6,6 +6,76 @@ Shader "Unlit/MapVectorBase"
         _WorldWidth ("World Width", Float) = 2048
         _WorldHeight ("World Height", Float) = 1024
     }
+
+    // Native URP SubShader (SRP Batcher compatible)
+    SubShader
+    {
+        Tags
+        {
+            "RenderPipeline" = "UniversalPipeline"
+            "Queue" = "Geometry"
+            "RenderType" = "Opaque"
+            "IgnoreProjector" = "True"
+        }
+        Cull Off
+        ZWrite Off
+
+        Pass
+        {
+            Name "UniversalForward"
+            Tags { "LightMode" = "UniversalForward" }
+
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+            TEXTURE2D(_MainTex);
+            SAMPLER(sampler_MainTex);
+
+            CBUFFER_START(UnityPerMaterial)
+                float _WorldWidth;
+                float _WorldHeight;
+            CBUFFER_END
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+                float2 mapPos : TEXCOORD1;
+            };
+
+            Varyings vert(Attributes IN)
+            {
+                Varyings OUT;
+                OUT.positionCS = TransformObjectToHClip(IN.positionOS.xyz);
+                OUT.uv = IN.uv;
+                OUT.mapPos = IN.positionOS.xy;
+                return OUT;
+            }
+
+            half4 frag(Varyings IN) : SV_Target
+            {
+                if (IN.mapPos.x < 0.0 || IN.mapPos.x > _WorldWidth ||
+                    IN.mapPos.y < 0.0 || IN.mapPos.y > _WorldHeight)
+                {
+                    discard;
+                }
+
+                return SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, IN.uv);
+            }
+            ENDHLSL
+        }
+    }
+
+    // Fallback SubShader
     SubShader
     {
         Tags

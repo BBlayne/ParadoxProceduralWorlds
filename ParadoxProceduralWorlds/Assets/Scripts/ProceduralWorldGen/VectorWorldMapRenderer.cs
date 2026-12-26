@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using Nothke.Utils;
 using ProceduralWorldGen.DualMesh;
 using ProceduralWorldGen.Simulation;
 using UnityEngine;
@@ -50,6 +49,8 @@ public class VectorWorldMapRenderer : MonoBehaviour
             Shader baseShader = Shader.Find("Unlit/MapVectorBase");
             if (baseShader == null)
                 baseShader = Resources.Load<Shader>("Shaders/MapVectorBase");
+            if (baseShader == null)
+                baseShader = Shader.Find("Universal Render Pipeline/Unlit");
             if (baseShader == null)
                 baseShader = Shader.Find("Unlit/Texture");
 
@@ -197,33 +198,39 @@ public class VectorWorldMapRenderer : MonoBehaviour
         _overlayMaterial.SetFloat("_MapUnitsPerPixel", exportMupp);
         _selectionMaterial.SetFloat("_MapUnitsPerPixel", exportMupp);
 
-        Matrix4x4 mapToRt = Matrix4x4.Scale(new Vector3(w / (float)_worldWidth, h / (float)_worldHeight, 1f));
-
         Texture2D tex = null;
+        RenderTexture prevActive = RenderTexture.active;
         try
         {
-            rt.BeginPixelRendering();
-            {
-                GL.Clear(true, true, new Color(0.03f, 0.06f, 0.12f, 1f));
+            // SRP / URP-native offscreen CommandBuffer render (sets unity_MatrixVP + unity_ObjectToWorld cleanly)
+            Matrix4x4 ortho = Matrix4x4.Ortho(0f, (float)_worldWidth, 0f, (float)_worldHeight, -10f, 10f);
+            Matrix4x4 gpuProj = GL.GetGPUProjectionMatrix(ortho, renderIntoTexture: true);
 
-                rt.DrawMesh(_baseFilter.sharedMesh, _baseMaterial, mapToRt);
+            using (var cmd = new CommandBuffer { name = "CaptureFullMapToPng" })
+            {
+                cmd.SetRenderTarget(rt);
+                cmd.ClearRenderTarget(true, true, new Color(0.03f, 0.06f, 0.12f, 1f));
+                cmd.SetViewProjectionMatrices(Matrix4x4.identity, gpuProj);
+
+                cmd.DrawMesh(_baseFilter.sharedMesh, Matrix4x4.identity, _baseMaterial, 0, 0);
 
                 if (_overlayRenderer != null && _overlayRenderer.enabled && _overlayFilter.sharedMesh != null)
                 {
-                    rt.DrawMesh(_overlayFilter.sharedMesh, _overlayMaterial, mapToRt);
+                    cmd.DrawMesh(_overlayFilter.sharedMesh, Matrix4x4.identity, _overlayMaterial, 0, 0);
                 }
 
                 if (includeSelection && _selectionRenderer != null && _selectionRenderer.enabled && _selectionFilter.sharedMesh != null)
                 {
-                    rt.DrawMesh(_selectionFilter.sharedMesh, _selectionMaterial, mapToRt);
+                    cmd.DrawMesh(_selectionFilter.sharedMesh, Matrix4x4.identity, _selectionMaterial, 0, 0);
                 }
+
+                Graphics.ExecuteCommandBuffer(cmd);
             }
 
+            RenderTexture.active = rt;
             tex = new Texture2D(w, h, TextureFormat.RGB24, mipChain: false);
             tex.ReadPixels(new Rect(0, 0, w, h), 0, 0, recalculateMipMaps: false);
             tex.Apply(updateMipmaps: false, makeNoLongerReadable: false);
-
-            rt.EndRendering();
 
             byte[] png = tex.EncodeToPNG();
             File.WriteAllBytes(filePath, png);
@@ -231,6 +238,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
         }
         finally
         {
+            RenderTexture.active = prevActive;
             _overlayMaterial.SetFloat("_MapUnitsPerPixel", prevOverlayMupp);
             _selectionMaterial.SetFloat("_MapUnitsPerPixel", prevSelectMupp);
 
