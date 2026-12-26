@@ -513,6 +513,46 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 $"Area={totalArea:F2} / Exact={exactSphereArea:F2} (ratio={ratio:F5})");
         }
 
+        [Test]
+        public void PolarTectonicPlates_ReserveUnifiedNorthAndSouthPolarCaps_WithZeroPolarBoundaryPinching()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+            DualMesh mesh = data.Mesh;
+
+            int southCapCells = 0, northCapCells = 0;
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                float lat = data.CellLatitude[c];
+                if (lat < -0.94f) // below ~84.6 deg S
+                {
+                    southCapCells++;
+                    Assert.That(data.CellPlateId[c], Is.EqualTo(0), "South polar cap must belong to reserved Plate #0.");
+                }
+                else if (lat > 0.94f) // above ~84.6 deg N
+                {
+                    northCapCells++;
+                    Assert.That(data.CellPlateId[c], Is.EqualTo(1), "North polar cap must belong to reserved Plate #1.");
+                }
+            }
+
+            int polarBoundaryEdges = 0;
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                if (data.EdgePlateBoundary[e] == PlateBoundaryType.None) continue;
+                mesh.GetEdgeCells(e, out int cA, out int cB);
+                if (Math.Abs(data.CellLatitude[cA]) > 0.94f && Math.Abs(data.CellLatitude[cB]) > 0.94f)
+                    polarBoundaryEdges++;
+            }
+
+            Assert.That(southCapCells, Is.GreaterThan(50));
+            Assert.That(northCapCells, Is.GreaterThan(50));
+            Assert.That(polarBoundaryEdges, Is.EqualTo(0), "No plate boundaries should pinch into either geographic pole.");
+            TestContext.WriteLine(
+                $"[Polar Plates 10k] SouthPlate#0={data.Plates[0].CellCount} cells ({southCapCells} cap), " +
+                $"NorthPlate#1={data.Plates[1].CellCount} cells ({northCapCells} cap), PolarBoundaryPinchEdges={polarBoundaryEdges}");
+        }
+
         private static double TriArea3D(
             double x0, double y0, double z0,
             double x1, double y1, double z1,

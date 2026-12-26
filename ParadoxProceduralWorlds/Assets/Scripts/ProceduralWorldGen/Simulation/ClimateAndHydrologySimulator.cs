@@ -439,11 +439,8 @@ namespace ProceduralWorldGen.Simulation
             {
                 float absLat = Math.Abs(data.CellLatitude[c]);
                 Point2D pt = mesh.CellSites[c];
-                float edgeWave = (float)TectonicLandmassGenerator.PeriodicValueNoise2D(
-                    (pt.X / mesh.WorldWidth) * 10.0,
-                    (pt.Y / mesh.WorldHeight) * 6.0,
-                    10,
-                    seaIceSeed);
+                float edgeWave = (float)TectonicLandmassGenerator.SphericalValueNoise(
+                    pt.X, pt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 3.6, seaIceSeed);
 
                 if (!data.CellIsLand[c])
                 {
@@ -552,12 +549,9 @@ namespace ProceduralWorldGen.Simulation
                 if (!data.CellIsLand[c] || g < 0.12f) continue;
 
                 Point2D pt = mesh.CellSites[c];
-                // Fine elongated channel modulation creates narrow branching fjords instead of eating the whole coast uniformly
-                float fjordChannel = (float)TectonicLandmassGenerator.PeriodicValueNoise2D(
-                    (pt.X / mesh.WorldWidth) * 52.0,
-                    (pt.Y / mesh.WorldHeight) * 28.0,
-                    52,
-                    fjordSeed);
+                // True 3D spherical noise prevents polar pinching of high-latitude fjord channels
+                float fjordChannel = (float)TectonicLandmassGenerator.SphericalValueNoise(
+                    pt.X, pt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 18.0, fjordSeed);
 
                 int coastDist = data.CellCoastDistance[c];
                 float elev = data.CellElevation[c];

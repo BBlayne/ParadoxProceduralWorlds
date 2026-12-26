@@ -152,8 +152,11 @@ namespace ProceduralWorldGen.Simulation
             int numPlates = Math.Max(2, Math.Min(Math.Max(2, data.Config.NumTectonicPlates), numCells));
             float variance = Clamp01(data.Config.PlateSizeVariance);
 
-            // Partition plates into Earth-like Major (~40%), Minor (~35%), and Microplate (~25%) tiers
-            int numMajor = Math.Max(2, (int)Math.Round(numPlates * 0.42f));
+            // Partition plates into Earth-like Major (~40%), Minor (~35%), and Microplate (~25%) tiers.
+            // When numPlates >= 6, reserve Plate 0 (South Polar / Antarctic-class) and Plate 1 (North Polar / Boreal-class)
+            // as cohesive polar caps so plate boundaries & subduction zones never pinch into starbursts at the 3D poles.
+            bool reservePolarPlates = numPlates >= 6 && mesh.IsCylindrical;
+            int numMajor = Math.Max(reservePolarPlates ? 3 : 2, (int)Math.Round(numPlates * 0.42f));
             int numMicro = numPlates >= 6 ? Math.Max(1, (int)Math.Round(numPlates * 0.25f)) : 0;
             int numMinor = Math.Max(0, numPlates - numMajor - numMicro);
 
@@ -162,7 +165,14 @@ namespace ProceduralWorldGen.Simulation
 
             for (int p = 0; p < numPlates; p++)
             {
-                if (p < numMajor)
+                if (reservePolarPlates && p < 2)
+                {
+                    tiers[p] = PlateSizeTier.Major;
+                    // Cohesive polar cap (~60..72 deg latitude radius like the Antarctic plate)
+                    float t = 0.80f + (float)(rng.NextDouble() * 0.18);
+                    growthCostScale[p] = Lerp(1.0f, t, variance);
+                }
+                else if (p < numMajor)
                 {
                     tiers[p] = PlateSizeTier.Major;
                     // Fast expansion -> large Pacific / Eurasian / African scale plates
@@ -185,25 +195,63 @@ namespace ProceduralWorldGen.Simulation
                 }
             }
 
-            // Seed Major plates well-spaced; seed Minor plates in gaps; seed Microplates near boundaries between Major plates!
-            int[] majorSeeds = PickWellSpacedSeedCells(mesh, numMajor, rng, preferredFilter: null);
+            double w = mesh.WorldWidth;
+            double h = mesh.WorldHeight;
+            double halfW = w * 0.5;
+
             var seedCells = new int[numPlates];
-            for (int i = 0; i < numMajor; i++) seedCells[i] = majorSeeds[i];
+            int majorStartIdx = 0;
+
+            if (reservePolarPlates)
+            {
+                // Pick representative South Pole and North Pole anchor cells (all rim cells will also seed simultaneously)
+                int southAnchor = 0, northAnchor = 0;
+                double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+                for (int c = 0; c < numCells; c++)
+                {
+                    double cy = mesh.CellSites[c].Y;
+                    if (cy < minY) { minY = cy; southAnchor = c; }
+                    if (cy > maxY) { maxY = cy; northAnchor = c; }
+                }
+                seedCells[0] = southAnchor;
+                seedCells[1] = northAnchor;
+                majorStartIdx = 2;
+
+                // Seed remaining Major plates cleanly across non-polar latitudes (|lat| <= ~65 deg)
+                var nonPolarFilter = new bool[numCells];
+                for (int c = 0; c < numCells; c++)
+                {
+                    double ny = mesh.CellSites[c].Y / h;
+                    nonPolarFilter[c] = ny >= 0.14 && ny <= 0.86;
+                }
+                int nonPolarMajorCount = Math.Max(1, numMajor - 2);
+                int[] midMajorSeeds = PickWellSpacedSeedCells(mesh, nonPolarMajorCount, rng, preferredFilter: nonPolarFilter);
+                for (int i = 0; i < nonPolarMajorCount; i++)
+                    seedCells[2 + i] = midMajorSeeds[i];
+            }
+            else
+            {
+                int[] majorSeeds = PickWellSpacedSeedCells(mesh, numMajor, rng, preferredFilter: null);
+                for (int i = 0; i < numMajor; i++) seedCells[i] = majorSeeds[i];
+            }
 
             if (numMinor + numMicro > 0)
             {
-                // Quick approximate nearest-major-seed assignment to locate inter-plate seam/triple-junction zones
+                // Locate inter-plate seam/triple-junction zones among non-polar Major plates
                 var seamCandidates = new List<int>(numCells / 4);
                 var gapCandidates = new List<int>(numCells / 2);
 
                 for (int c = 0; c < numCells; c++)
                 {
                     if (mesh.CellIsBoundary[c]) continue;
+                    double ny = mesh.CellSites[c].Y / h;
+                    if (reservePolarPlates && (ny < 0.13 || ny > 0.87)) continue;
+
                     double d1 = double.PositiveInfinity, d2 = double.PositiveInfinity;
                     Point2D pt = mesh.CellSites[c];
-                    for (int m = 0; m < numMajor; m++)
+                    for (int m = majorStartIdx; m < numMajor; m++)
                     {
-                        double d = mesh.DistanceSquared(pt, mesh.CellSites[majorSeeds[m]]);
+                        double d = mesh.DistanceSquared(pt, mesh.CellSites[seedCells[m]]);
                         if (d < d1) { d2 = d1; d1 = d; }
                         else if (d < d2) { d2 = d; }
                     }
@@ -212,7 +260,9 @@ namespace ProceduralWorldGen.Simulation
                     else if (ratio > 0.45) gapCandidates.Add(c);
                 }
 
-                var used = new HashSet<int>(majorSeeds);
+                var used = new HashSet<int>();
+                for (int i = 0; i < numMajor; i++) used.Add(seedCells[i]);
+
                 // Seed minor plates in gaps/margins away from major centers
                 for (int i = 0; i < numMinor; i++)
                 {
@@ -297,6 +347,32 @@ namespace ProceduralWorldGen.Simulation
             var heap = new MinFloatHeap(numCells * 2);
             Span<int> neighbors = stackalloc int[64];
 
+            if (reservePolarPlates)
+            {
+                // Initialize the ENTIRE South Pole rim into Plate 0 and ENTIRE North Pole rim into Plate 1 at dist = 0
+                // so both polar caps radiate uniformly across all 360 deg of longitude with zero pole-crossing seams!
+                double southBand = h * 0.022;
+                double northBand = h * 0.978;
+                for (int c = 0; c < numCells; c++)
+                {
+                    double cy = mesh.CellSites[c].Y;
+                    if (cy <= southBand || (mesh.CellIsBoundary[c] && cy < h * 0.5))
+                    {
+                        visited[c] = true;
+                        data.CellPlateId[c] = 0;
+                        plates[0].CellCount++;
+                        heap.Push(c, 0, 0f);
+                    }
+                    else if (cy >= northBand || (mesh.CellIsBoundary[c] && cy >= h * 0.5))
+                    {
+                        visited[c] = true;
+                        data.CellPlateId[c] = 1;
+                        plates[1].CellCount++;
+                        heap.Push(c, 1, 0f);
+                    }
+                }
+            }
+
             for (int p = 0; p < numPlates; p++)
             {
                 int seed = seedCells[p];
@@ -312,6 +388,7 @@ namespace ProceduralWorldGen.Simulation
                 heap.Pop(out int cell, out int plateId, out float dist);
 
                 float pScale = growthCostScale[plateId];
+                Point2D pCur = mesh.CellSites[cell];
                 int nCount = mesh.GetCellNeighbors(cell, neighbors);
                 int limit = Math.Min(nCount, neighbors.Length);
 
@@ -324,7 +401,23 @@ namespace ProceduralWorldGen.Simulation
                     data.CellPlateId[nb] = plateId;
                     plates[plateId].CellCount++;
 
-                    float stepCost = cellNoiseCost[nb] * pScale * (0.85f + (float)(rng.NextDouble() * 0.30));
+                    // Weight Dijkstra steps by true physical spherical arc length (cos(lat)-adjusted East-West)
+                    // so plates grow with isotropic 3D globe proportions instead of pinching at high latitudes!
+                    Point2D pNb = mesh.CellSites[nb];
+                    double dx = pNb.X - pCur.X;
+                    if (mesh.IsCylindrical)
+                    {
+                        if (dx > halfW) dx -= w;
+                        else if (dx < -halfW) dx += w;
+                    }
+                    double dy = pNb.Y - pCur.Y;
+                    double midLat = (((pCur.Y + pNb.Y) * 0.5) / h - 0.5) * Math.PI;
+                    double cosLat = Math.Max(0.08, Math.Cos(midLat));
+                    double physDx = (dx / w) * 2.0 * cosLat;
+                    double physDy = dy / h;
+                    float arcStep = (float)Math.Sqrt(physDx * physDx + physDy * physDy);
+
+                    float stepCost = arcStep * cellNoiseCost[nb] * pScale * (0.88f + (float)(rng.NextDouble() * 0.24));
                     heap.Push(nb, plateId, dist + stepCost);
                 }
             }
@@ -1794,65 +1887,123 @@ namespace ProceduralWorldGen.Simulation
         }
 
         /// <summary>
-        /// Horizontally periodic domain-warped fBM value noise in [0, 1].
-        /// Warping coordinates by a low-frequency periodic vector field breaks smooth blobs into
-        /// realistic fjords, peninsulas, bays, and winding coastlines with zero seam discontinuity.
+        /// True 3D spherical domain-warped fBM value noise in [0, 1].
+        /// Evaluating on the unit sphere guarantees 100% seamless East/West wrapping AND completely
+        /// eliminates polar pinching/crimping on coastlines, plate boundaries, and mountain ranges in 3D Globe view.
         /// </summary>
         private static float PeriodicDomainWarpedFbm(
             double x, double y, double worldWidth, double worldHeight, int seed, int octaves, double warpAmp)
         {
-            double nx = x / worldWidth;
-            double ny = y / worldHeight;
+            MapToUnitSphere(x, y, worldWidth, worldHeight, out double sx, out double sy, out double sz);
 
-            double wx = (PeriodicValueNoise2D(nx * 5.0, ny * 3.0, 5, seed + 331) - 0.5) * 2.0 * warpAmp;
-            double wy = (PeriodicValueNoise2D(nx * 5.0, ny * 3.0, 5, seed + 617) - 0.5) * 2.0 * warpAmp;
+            double warpScale = warpAmp * 3.8;
+            double wx = (ValueNoise3D(sx * 2.2, sy * 2.2, sz * 2.2, seed + 331) - 0.5) * 2.0 * warpScale;
+            double wy = (ValueNoise3D(sx * 2.2, sy * 2.2, sz * 2.2, seed + 617) - 0.5) * 2.0 * warpScale;
+            double wz = (ValueNoise3D(sx * 2.2, sy * 2.2, sz * 2.2, seed + 947) - 0.5) * 2.0 * warpScale;
 
-            double qx = nx + wx;
-            double qy = ny + wy;
+            double qx = sx + wx;
+            double qy = sy + wy;
+            double qz = sz + wz;
 
             double total = 0.0;
             double amplitude = 0.5;
             double norm = 0.0;
-            int periodX = 7;
-            int periodY = 4;
+            double freq = 2.6;
 
             for (int o = 0; o < octaves; o++)
             {
-                total += amplitude * PeriodicValueNoise2D(qx * periodX, qy * periodY, periodX, seed + o * 1013);
+                total += amplitude * ValueNoise3D(qx * freq, qy * freq, qz * freq, seed + o * 1013);
                 norm += amplitude;
                 amplitude *= 0.52;
-                periodX *= 2;
-                periodY *= 2;
+                freq *= 2.0;
             }
 
             return (float)(total / norm);
         }
 
-        /// <summary>Horizontally periodic ridged multifractal noise in [0, 1] for crisp mountain spines &amp; rocky coasts.</summary>
+        /// <summary>True 3D spherical ridged multifractal noise in [0, 1] for crisp mountain spines &amp; rocky coasts.</summary>
         private static float PeriodicRidgedFbm(double x, double y, double worldWidth, double worldHeight, int seed, int octaves)
         {
-            double nx = x / worldWidth;
-            double ny = y / worldHeight;
+            MapToUnitSphere(x, y, worldWidth, worldHeight, out double sx, out double sy, out double sz);
 
             double total = 0.0;
             double amplitude = 0.5;
             double norm = 0.0;
-            int periodX = 8;
-            int periodY = 4;
+            double freq = 3.0;
 
             for (int o = 0; o < octaves; o++)
             {
-                double v = PeriodicValueNoise2D(nx * periodX, ny * periodY, periodX, seed + o * 1451);
+                double v = ValueNoise3D(sx * freq, sy * freq, sz * freq, seed + o * 1451);
                 double ridge = 1.0 - Math.Abs(v * 2.0 - 1.0);
                 ridge *= ridge;
                 total += amplitude * ridge;
                 norm += amplitude;
                 amplitude *= 0.5;
-                periodX *= 2;
-                periodY *= 2;
+                freq *= 2.0;
             }
 
             return (float)(total / norm);
+        }
+
+        internal static double SphericalValueNoise(double x, double y, double worldWidth, double worldHeight, double freq, int seed)
+        {
+            MapToUnitSphere(x, y, worldWidth, worldHeight, out double sx, out double sy, out double sz);
+            return ValueNoise3D(sx * freq, sy * freq, sz * freq, seed);
+        }
+
+        private static void MapToUnitSphere(
+            double x, double y, double worldWidth, double worldHeight,
+            out double sx, out double sy, out double sz)
+        {
+            double lon = (x / worldWidth) * (Math.PI * 2.0);
+            double lat = ((y / worldHeight) - 0.5) * Math.PI;
+            double cosLat = Math.Cos(lat);
+            sx = cosLat * Math.Cos(lon);
+            sy = Math.Sin(lat);
+            sz = cosLat * Math.Sin(lon);
+        }
+
+        private static double ValueNoise3D(double x, double y, double z, int seed)
+        {
+            int x0 = (int)Math.Floor(x);
+            int y0 = (int)Math.Floor(y);
+            int z0 = (int)Math.Floor(z);
+            double fx = x - x0;
+            double fy = y - y0;
+            double fz = z - z0;
+
+            double u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+            double v = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+            double w = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0);
+
+            double c000 = Hash01_3D(x0, y0, z0, seed);
+            double c100 = Hash01_3D(x0 + 1, y0, z0, seed);
+            double c010 = Hash01_3D(x0, y0 + 1, z0, seed);
+            double c110 = Hash01_3D(x0 + 1, y0 + 1, z0, seed);
+            double c001 = Hash01_3D(x0, y0, z0 + 1, seed);
+            double c101 = Hash01_3D(x0 + 1, y0, z0 + 1, seed);
+            double c011 = Hash01_3D(x0, y0 + 1, z0 + 1, seed);
+            double c111 = Hash01_3D(x0 + 1, y0 + 1, z0 + 1, seed);
+
+            double x00 = c000 + u * (c100 - c000);
+            double x10 = c010 + u * (c110 - c010);
+            double x01 = c001 + u * (c101 - c001);
+            double x11 = c011 + u * (c111 - c011);
+
+            double y0v = x00 + v * (x10 - x00);
+            double y1v = x01 + v * (x11 - x01);
+            return y0v + w * (y1v - y0v);
+        }
+
+        private static double Hash01_3D(int x, int y, int z, int seed)
+        {
+            unchecked
+            {
+                uint h = (uint)(x * 374761393 + y * 668265263 + z * 2147483647 + seed * 1442695041);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                h ^= h >> 16;
+                return (h & 0x00FFFFFFu) / 16777215.0;
+            }
         }
 
         internal static double PeriodicValueNoise2D(double x, double y, int periodX, int seed)
