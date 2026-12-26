@@ -782,6 +782,15 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _regionalPanel.transform, "Sun Azimuth", 0f, 360f, 42f, wholeNumbers: true,
             val => { _regSunValText.text = $"{Mathf.RoundToInt(val)}°"; PushRegionalErosionParams(); });
 
+        // Format initial display labels cleanly so units show immediately on first open
+        _regRadiusValText.text = $"{Mathf.RoundToInt(_regRadiusSlider.value)}°";
+        _regErosionValText.text = $"{Mathf.RoundToInt(_regErosionSlider.value)}%";
+        _regGullyScaleValText.text = $"{Mathf.RoundToInt(_regGullyScaleSlider.value)}";
+        _regDetailValText.text = $"{_regDetailSlider.value / 100f:F2}";
+        _regRoundingValText.text = $"{Mathf.RoundToInt(_regRoundingSlider.value)}%";
+        _regHeightValText.text = $"{_regHeightSlider.value / 100f:F1}x";
+        _regSunValText.text = $"{Mathf.RoundToInt(_regSunSlider.value)}°";
+
         _regionalPanel.SetActive(false);
     }
 

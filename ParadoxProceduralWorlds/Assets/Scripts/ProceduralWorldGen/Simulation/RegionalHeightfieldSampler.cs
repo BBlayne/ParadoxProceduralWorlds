@@ -266,8 +266,10 @@ namespace ProceduralWorldGen.Simulation
 
                 float normFlux = (float)(Math.Log(1.0 + flux) / Math.Log(1.0 + maxFlux));
                 byte order = data.EdgeRiverOrder != null ? data.EdgeRiverOrder[e] : (byte)2;
-                float intensity = Clamp01(0.32f + normFlux * 0.68f);
-                float radiusPx = order >= 4 ? 2.4f : (order == 3 ? 1.8f : (order == 2 ? 1.25f : 0.85f));
+                float intensity = Clamp01(0.35f + normFlux * 0.65f);
+                // Crisp narrow water channel sitting cleanly inside a broader gently-incised river valley
+                float waterRadiusPx = order >= 4 ? 1.65f : (order == 3 ? 1.25f : (order == 2 ? 0.90f : 0.65f));
+                float valleyRadiusPx = waterRadiusPx * 3.0f + 1.2f;
 
                 double px0 = u0 * (res - 1);
                 double py0 = v0 * (res - 1);
@@ -276,7 +278,7 @@ namespace ProceduralWorldGen.Simulation
 
                 double segLen = Math.Sqrt((px1 - px0) * (px1 - px0) + (py1 - py0) * (py1 - py0));
                 int steps = Math.Max(1, (int)Math.Ceiling(segLen * 1.5));
-                int rCeil = (int)Math.Ceiling(radiusPx);
+                int rCeil = (int)Math.Ceiling(valleyRadiusPx);
 
                 for (int s = 0; s <= steps; s++)
                 {
@@ -296,20 +298,26 @@ namespace ProceduralWorldGen.Simulation
                         {
                             double dx = x - cx;
                             float dist = (float)Math.Sqrt(dx * dx + dy * dy);
-                            if (dist > radiusPx) continue;
+                            if (dist > valleyRadiusPx) continue;
 
-                            float w = 1.0f - (dist / Math.Max(0.25f, radiusPx));
-                            w = w * w * (3f - 2f * w);
                             int idx = y * res + x;
-                            float rv = w * intensity;
-                            if (rv > patch.RiverMask[idx])
-                                patch.RiverMask[idx] = rv;
+                            float vw = 1.0f - (dist / Math.Max(0.5f, valleyRadiusPx));
+                            vw = vw * vw * (3f - 2f * vw);
 
-                            // Gently incise river channel into land elevation so rivers sit inside natural troughs in 3D
-                            if (patch.Height[idx] > 0.012f)
+                            // Gently incise a real U/V valley trough so rivers sit at valley bottoms instead of tilted hillsides
+                            if (patch.Height[idx] > 0.015f)
                             {
-                                float carve = rv * 0.022f;
+                                float carve = vw * (0.024f + 0.032f * intensity);
                                 patch.Height[idx] = Math.Max(0.008f, patch.Height[idx] - carve);
+                            }
+
+                            if (dist <= waterRadiusPx)
+                            {
+                                float w = 1.0f - (dist / Math.Max(0.25f, waterRadiusPx));
+                                w = w * w * (3f - 2f * w);
+                                float rv = w * intensity;
+                                if (rv > patch.RiverMask[idx])
+                                    patch.RiverMask[idx] = rv;
                             }
                         }
                     }

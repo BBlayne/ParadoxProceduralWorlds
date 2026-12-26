@@ -16,7 +16,7 @@ Shader "Unlit/RegionalTerrainErosion"
         _GullyScale ("Gully Scale", Range(3.0, 32.0)) = 10.0
         _ErosionDetail ("Erosion Detail (CombiMask Power)", Range(0.2, 3.0)) = 1.25
         _RidgeRounding ("Ridge / Crease Rounding", Range(0.0, 1.0)) = 0.22
-        _SlopeThreshold ("Min Physical Slope For Gullies", Range(0.01, 0.4)) = 0.07
+        _SlopeThreshold ("Min Physical Slope For Gullies", Range(0.01, 0.4)) = 0.06
         _GullyNormalization ("Phacelle Normalization", Range(0.0, 1.0)) = 0.72
         _SeedOffset ("World Seed UV Offset", Vector) = (0, 0, 0, 0)
 
@@ -24,7 +24,7 @@ Shader "Unlit/RegionalTerrainErosion"
         _SunDir ("Sun Direction", Vector) = (0.55, 0.58, -0.60, 0)
         _WaterColorShallow ("Shallow Water Color", Color) = (0.15, 0.45, 0.58, 1.0)
         _WaterColorDeep ("Deep Water Color", Color) = (0.04, 0.13, 0.28, 1.0)
-        _CliffColor ("Exposed Rock Color", Color) = (0.39, 0.36, 0.33, 1.0)
+        _CliffColor ("Exposed Rock Color", Color) = (0.41, 0.38, 0.35, 1.0)
         _SnowColor ("Alpine Snow Color", Color) = (0.95, 0.97, 0.99, 1.0)
     }
 
@@ -98,7 +98,7 @@ Shader "Unlit/RegionalTerrainErosion"
             };
 
             // ------------------------------------------------------------------------------------
-            // Smooth Hash & Analytical Value Noise (for alpine ridge spines on coarse Voronoi peaks)
+            // Smooth Analytical Noise & Alpine Ridge Multifractal (breaks flat plate-boundary crests!)
             // ------------------------------------------------------------------------------------
             float3 Hash32(float2 p)
             {
@@ -137,28 +137,27 @@ Shader "Unlit/RegionalTerrainErosion"
                 return float3(val, grad.x, grad.y);
             }
 
-            // Smooth alpine ridge spine multifractal (adds sharp peaks & arêtes onto broad Voronoi mountains)
-            // Returns float3(ridgeHeight in [0..1], dRidge/du, dRidge/dv)
-            float3 AlpineRidgeSpine(float2 uv, float baseFreq)
+            // Macro-to-meso Alpine Ridge Spine: turns broad/flat-topped Voronoi convergent ranges into
+            // crisp, natural undulating peaks, saddles, cols, and sharp arêtes with exact analytical derivatives!
+            // Always stays below vertex Nyquist frequency in vertex pass (`octaves = 2` in vert, `4` in frag).
+            float3 AlpineRidgeSpine(float2 uv, float baseFreq, int octaves)
             {
                 float sum = 0.0;
                 float2 dSum = float2(0.0, 0.0);
-                float amp = 0.55;
+                float amp = 0.56;
                 float freq = baseFreq;
                 float weight = 1.0;
 
-                // Slight rotation matrix per octave eliminates axis alignment
                 const float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
                 float2x2 curRot = float2x2(1.0, 0.0, 0.0, 1.0);
                 float2 p = uv * freq;
 
-                [unroll]
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < octaves; i++)
                 {
                     float3 n = ValueNoise2DGrad(p);
-                    // Smooth C-infinity ridge: 1 - sqrt((2n - 1)^2 + eps^2) -> sharp alpine crest without kinks!
+                    // Smooth C-infinity alpine ridge: 1 - sqrt(s^2 + eps^2) -> sharp pyramidal peaks, zero kinks
                     float s = n.x * 2.0 - 1.0;
-                    float r = sqrt(s * s + 0.025);
+                    float r = sqrt(s * s + 0.032);
                     float ridge = 1.0 - r;
                     float dRidgeDs = -s / r;
 
@@ -166,14 +165,13 @@ Shader "Unlit/RegionalTerrainErosion"
                     float dSqDn = (2.0 * ridge * dRidgeDs) * 2.0;
 
                     sum += ridgeSq * amp * weight;
-                    // Exact rotated chain rule back to UV coordinates
                     float2 dNduv = mul(transpose(curRot), n.yz) * freq;
                     dSum += dNduv * (dSqDn * amp * weight);
 
-                    weight = saturate(ridge * 1.15);
-                    p = mul(rot, p) * 2.07 + float2(13.7, 7.3);
+                    weight = saturate(0.35 + ridge * 0.85);
+                    p = mul(rot, p) * 2.04 + float2(13.7, 7.3);
                     curRot = mul(rot, curRot);
-                    freq *= 2.07;
+                    freq *= 2.04;
                     amp *= 0.48;
                 }
 
@@ -182,8 +180,7 @@ Shader "Unlit/RegionalTerrainErosion"
 
             // ------------------------------------------------------------------------------------
             // Isotropic Phacelle Noise (Runevision Fast & Gorgeous Erosion Filter)
-            // Per-cell uniform random phase breaks lattice-beat moiré -> ZERO diagonal dark streaks!
-            // Soft normalization prevents amplitude blowups at Y-bifurcation junctions.
+            // Per-cell random phase eliminates diagonal lattice moiré; soft normalization keeps Y-forks clean.
             // ------------------------------------------------------------------------------------
             float4 PhacelleNoise(float2 p, float2 normDir, float freq, float offset, float normalization)
             {
@@ -208,12 +205,10 @@ Shader "Unlit/RegionalTerrainErosion"
                         float2 jitter = (rnd.xy - 0.5) * 0.70;
                         float2 vFromPt = pFract - cellOffset - (0.5 + jitter);
 
-                        // Radially isotropic quintic window
                         float d = saturate(1.0 - length(vFromPt) * 0.65);
                         float w = d * d * d * (d * (d * 6.0 - 15.0) + 10.0);
                         weightSum += w;
 
-                        // Per-cell random phase rnd.z eliminates 45-deg diagonal lattice interference completely!
                         float waveIn = dot(vFromPt, sideDir) + (offset + rnd.z) * TAU;
                         phaseDir += float2(cos(waveIn), sin(waveIn)) * w;
                     }
@@ -222,62 +217,72 @@ Shader "Unlit/RegionalTerrainErosion"
                 float invW = 1.0 / max(weightSum, 1e-5);
                 phaseDir *= invW;
                 float len = length(phaseDir);
-                // Soft normalization: preserves crisp full-contrast gullies while smoothly vanishing at Y-forks
-                float safeLen = sqrt(len * len + 0.055);
+                float safeLen = sqrt(len * len + 0.06);
                 float scale = lerp(1.0, 1.0 / safeLen, normalization);
                 float2 normPhase = phaseDir * scale;
                 return float4(normPhase.x, normPhase.y, len, weightSum);
             }
 
-            void SampleMacroHeightAndGrad(float2 uv, out float hRaw, out float hSmooth, out float2 gradUV)
+            // Samples macro height, smoothed height, and multi-scale macro gradient + ridge-crest curvature.
+            // Combining a 1-texel + 4-texel stencil prevents flat 2-cell plate-boundary crests from losing slope!
+            void SampleMacroTerrain(float2 uv, out float hRaw, out float hSmooth, out float2 gradUV, out float ridgeCurv)
             {
                 float2 texel = _HeightTex_TexelSize.xy;
                 float2 hC = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv, 0).rg;
                 hRaw = hC.r;
                 hSmooth = hC.g;
 
-                // Use raw barycentric height for crisp mountain peaks; slight blend with smooth to avoid grid noise
-                float hL = lerp(
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(texel.x, 0), 0).r,
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(texel.x, 0), 0).g, 0.45);
-                float hR = lerp(
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(texel.x, 0), 0).r,
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(texel.x, 0), 0).g, 0.45);
-                float hD = lerp(
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(0, texel.y), 0).r,
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(0, texel.y), 0).g, 0.45);
-                float hU = lerp(
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(0, texel.y), 0).r,
-                    SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(0, texel.y), 0).g, 0.45);
+                // Fine 1.5-texel gradient
+                float2 t1 = texel * 1.5;
+                float hL1 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(t1.x, 0), 0).g;
+                float hR1 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(t1.x, 0), 0).g;
+                float hD1 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(0, t1.y), 0).g;
+                float hU1 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(0, t1.y), 0).g;
+                float2 gFine = float2(hR1 - hL1, hU1 - hD1) / max(2.0 * t1.x, 1e-4);
 
-                gradUV = float2(hR - hL, hU - hD) / max(2.0 * texel.x, 1e-4);
+                // Broad 4.5-texel gradient & curvature (detects mountain ridge tops spanning multiple Voronoi cells!)
+                float2 t4 = texel * 4.5;
+                float hL4 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(t4.x, 0), 0).g;
+                float hR4 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(t4.x, 0), 0).g;
+                float hD4 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv - float2(0, t4.y), 0).g;
+                float hU4 = SAMPLE_TEXTURE2D_LOD(_HeightTex, sampler_HeightTex, uv + float2(0, t4.y), 0).g;
+                float2 gBroad = float2(hR4 - hL4, hU4 - hD4) / max(2.0 * t4.x, 1e-4);
+
+                gradUV = lerp(gFine, gBroad, 0.45);
+                // Positive ridgeCurv means we are perched on a convex mountain ridge / highland crest
+                float avgSurround = 0.25 * (hL4 + hR4 + hD4 + hU4);
+                ridgeCurv = saturate((hSmooth - avgSurround) * 14.0);
             }
 
-            // Evaluates Alpine Ridge Sharpening + Runevision Stacked-Fading Phacelle Erosion Filter
+            // Evaluates Alpine Peak/Arête Sculpting + Runevision Stacked-Fading Phacelle Erosion Filter
             void EvaluateRunevisionErosion(
                 float2 uv,
-                int numOctaves,
+                int ridgeOctaves,
+                int phacelleOctaves,
+                float riverSuppress,
                 out float erodedHeight,
                 out float2 erodedGradUV,
                 out float drainageMask)
             {
-                float hRaw, hSmooth;
+                float hRaw, hSmooth, ridgeCurv;
                 float2 macroGradUV;
-                SampleMacroHeightAndGrad(uv, hRaw, hSmooth, macroGradUV);
+                SampleMacroTerrain(uv, hRaw, hSmooth, macroGradUV, ridgeCurv);
 
-                float landWeight = smoothstep(0.02, 0.14, hRaw);
+                float landWeight = smoothstep(0.02, 0.14, hRaw) * (1.0 - riverSuppress * 0.85);
                 float strength = _ErosionStrength * landWeight;
-
-                // Step 1: Alpine Peak & Arête Sharpening on highland / mountain terrain (prevents flat Voronoi summits!)
-                float mtnMask = smoothstep(0.16, 0.56, hRaw);
                 float2 posBase = uv + _SeedOffset.xy;
-                float3 ridge = AlpineRidgeSpine(posBase, _GullyScale * 0.55);
-                float ridgeAmp = (0.14 + 0.10 * _ErosionStrength) * mtnMask;
-                // Push mountain crests upward into crisp pyramidal ridges while keeping lowlands untouched
-                float hBase = hRaw + (ridge.x - 0.25) * ridgeAmp;
+
+                // Step 1: Break up broad/flat convergent mountain tops into crisp natural peaks, passes & arêtes!
+                // Active on all uplands AND strongly boosted on flat convex ridge crests (ridgeCurv) so NO flat tabletop remains!
+                float mtnMask = smoothstep(0.10, 0.45, hRaw);
+                float crestBoost = 1.0 + ridgeCurv * 0.95;
+                float3 ridge = AlpineRidgeSpine(posBase, 3.4, ridgeOctaves);
+                // Scale peaks strongly upward while carving natural mountain passes/saddles below the old flat ridge height
+                float ridgeAmp = (0.20 + 0.14 * _ErosionStrength) * mtnMask * crestBoost * (1.0 - riverSuppress * 0.75);
+                float hBase = hRaw + (ridge.x - 0.34) * ridgeAmp;
                 float2 gradAccumUV = macroGradUV + ridge.yz * ridgeAmp;
 
-                if (strength <= 1e-4 || numOctaves <= 0)
+                if (strength <= 1e-4 || phacelleOctaves <= 0)
                 {
                     erodedHeight = hBase;
                     erodedGradUV = gradAccumUV;
@@ -287,49 +292,44 @@ Shader "Unlit/RegionalTerrainErosion"
 
                 // Step 2: Runevision Stacked-Fading Multi-Octave Phacelle Erosion Gullies
                 float worldSlopeScale = max(_HeightScale, 0.5) / max(_MeshSize, 1.0);
-                // Fade target stays near 0 at mid-elevations and rises toward crisp peaks (never flattens summits!)
-                float fadeTarget = saturate((hBase - 0.10) / 0.78) * 1.4 - 0.45;
+                // Neutral fadeTarget near peaks prevents creating a constant flat cap on summits!
+                float fadeTarget = saturate((hBase - 0.12) / 0.85) * 0.8 - 0.35;
                 float combiMask = 1.0;
 
                 float heightAccum = 0.0;
                 float gullyCrease = 0.0;
 
-                float freq = _GullyScale;
-                float amp = 0.072 * strength;
-                float ridgeSharp = (1.0 - _RidgeRounding) * 0.28;
+                // Keep octave 0 cleanly below vertex Nyquist so 3D silhouettes have zero jagged sawtooth teeth
+                float freq = _GullyScale * 0.68;
+                float amp = 0.068 * strength;
+                float ridgeSharp = (1.0 - _RidgeRounding) * 0.30;
 
-                for (int i = 0; i < numOctaves; i++)
+                for (int i = 0; i < phacelleOctaves; i++)
                 {
                     float gradLenUV = length(gradAccumUV);
                     float physicalSlope = gradLenUV * worldSlopeScale;
                     float2 normDir = gradLenUV > 1e-4 ? (gradAccumUV / gradLenUV) : float2(1.0, 0.0);
 
-                    // True physical slope mask: smooth on flat plains, active on hills & mountain flanks
-                    float slopeMask = smoothstep(_SlopeThreshold * 0.4, _SlopeThreshold * 2.5, physicalSlope);
+                    // Slope mask stays active up onto convex ridge flanks (using ridgeCurv) while leaving flat plains smooth
+                    float slopeMask = smoothstep(_SlopeThreshold * 0.35, _SlopeThreshold * 2.2, physicalSlope + ridgeCurv * 0.06);
 
-                    // Isotropic Phacelle gullies aligned downslope (smaller octaves branch off larger gully walls!)
                     float4 ph = PhacelleNoise(posBase * freq + float2(i * 19.37, i * 11.73), normDir, 1.0, 0.25, _GullyNormalization);
 
-                    // C-infinity smooth ridge-sharpening harmonic: crisp ridges + concave gullies, zero discontinuities
+                    // C-infinity smooth ridge-sharpening harmonic: crisp ridges + concave gullies
                     float c = ph.x;
                     float s = ph.y;
                     float shaped = (c + ridgeSharp * (2.0 * c * c - 1.0)) / (1.0 + ridgeSharp);
                     float dShaped = (-s * (1.0 + 4.0 * ridgeSharp * c)) / (1.0 + ridgeSharp);
                     float2 sideVec = float2(-normDir.y, normDir.x);
 
-                    // Stacked fading: blend raw gully toward previous octave's fadeTarget using combiMask
                     float activeMask = combiMask * slopeMask;
                     float fadedGully = lerp(fadeTarget, shaped, activeMask);
 
                     heightAccum += fadedGully * amp;
+                    gradAccumUV += sideVec * (dShaped * amp * freq * TAU * activeMask * 0.26);
 
-                    // Balanced analytical cross-slope derivative matching displaced 3D gully height 1-to-1
-                    gradAccumUV += sideVec * (dShaped * amp * freq * TAU * activeMask * 0.28);
+                    gullyCrease += saturate(-fadedGully) * activeMask * saturate(ph.z * 1.45) * (0.45 / (1.0 + i * 0.7));
 
-                    // Track deep concave gully creases (only where ph.z coherence is strong -> no random dark blobs)
-                    gullyCrease += saturate(-fadedGully) * activeMask * saturate(ph.z * 1.4) * (0.45 / (1.0 + i * 0.7));
-
-                    // Handover for next nested octave
                     fadeTarget = fadedGully;
                     float nextMask = pow(saturate(1.0 - abs(shaped) * 0.35), _ErosionDetail) * slopeMask;
                     combiMask = saturate(combiMask * lerp(0.55, 1.0, nextMask));
@@ -365,15 +365,15 @@ Shader "Unlit/RegionalTerrainErosion"
 
                 if (_Is3DMode > 0.5)
                 {
-                    // 3 octaves in vertex shader so 3D mountain silhouettes have sharp ridges & carved gullies
+                    float riverMaskV = SAMPLE_TEXTURE2D_LOD(_AuxTex, sampler_AuxTex, IN.uv, 0).r;
+                    // Nyquist-safe 2 ridge octaves + 2 macro Phacelle octaves in vertex pass -> silky smooth 3D ridges, ZERO jagged teeth!
                     float hEroded;
                     float2 gUnused;
                     float dUnused;
-                    EvaluateRunevisionErosion(IN.uv, 3, hEroded, gUnused, dUnused);
+                    EvaluateRunevisionErosion(IN.uv, 2, 2, smoothstep(0.15, 0.65, riverMaskV), hEroded, gUnused, dUnused);
 
-                    // Subtle convex alpine lift makes tall peaks dramatic without distorting low coastal plains
                     float shapedH = hEroded > 0.0
-                        ? (hEroded * (1.0 + 0.35 * smoothstep(0.25, 0.85, hEroded)))
+                        ? (hEroded * (1.0 + 0.38 * smoothstep(0.22, 0.82, hEroded)))
                         : hEroded;
 
                     float disp = shapedH >= 0.0
@@ -401,6 +401,7 @@ Shader "Unlit/RegionalTerrainErosion"
                 float riverMask = aux.r;
                 float moisture = aux.g;
                 float snowMask = aux.b;
+                float riverSuppress = smoothstep(0.15, 0.65, riverMask);
 
                 float gradScale = max(_HeightScale, 0.5) / max(_MeshSize, 1.0);
 
@@ -412,7 +413,7 @@ Shader "Unlit/RegionalTerrainErosion"
                     float hEroded;
                     float2 g2UV;
                     float d2;
-                    EvaluateRunevisionErosion(IN.uv, 3, hEroded, g2UV, d2);
+                    EvaluateRunevisionErosion(IN.uv, 3, 3, riverSuppress, hEroded, g2UV, d2);
 
                     float3 sun = normalize(_SunDir.xyz);
                     float3 n2 = normalize(float3(-g2UV.x * gradScale * 0.72, 1.0, -g2UV.y * gradScale * 0.72));
@@ -428,15 +429,15 @@ Shader "Unlit/RegionalTerrainErosion"
                     }
 
                     float ndl = saturate(dot(n2, sun));
-                    float hill = 0.72 + 0.36 * ndl;
-                    half3 col = albedoTex.rgb * hill * (1.0 - d2 * 0.14);
+                    float hill = 0.70 + 0.38 * ndl;
+                    half3 col = albedoTex.rgb * hill * (1.0 - d2 * 0.15);
 
                     float steep2 = 1.0 - saturate(n2.y);
-                    float rock2 = smoothstep(0.20, 0.52, steep2) * smoothstep(0.18, 0.46, hEroded);
-                    col = lerp(col, _CliffColor.rgb * hill, rock2 * 0.42);
+                    float rock2 = smoothstep(0.12, 0.36, steep2) * smoothstep(0.14, 0.42, hEroded);
+                    col = lerp(col, _CliffColor.rgb * hill, rock2 * 0.48);
 
-                    half3 riverCol = half3(0.16, 0.54, 0.86);
-                    col = lerp(col, riverCol, smoothstep(0.10, 0.55, riverMask));
+                    half3 riverCol = half3(0.14, 0.50, 0.82);
+                    col = lerp(col, riverCol, smoothstep(0.12, 0.58, riverMask));
 
                     float shoreInk = 1.0 - smoothstep(0.0, 0.012, hEroded);
                     col = lerp(col, half3(0.12, 0.20, 0.26), shoreInk * 0.38);
@@ -444,12 +445,12 @@ Shader "Unlit/RegionalTerrainErosion"
                 }
 
                 // ------------------------------------------------------------------
-                // Mode B: 3D Eroded Terrain Preview (4 full Phacelle octaves / pixel)
+                // Mode B: 3D Eroded Terrain Preview (4 ridge octaves + 4 Phacelle octaves / pixel!)
                 // ------------------------------------------------------------------
                 float hEroded;
                 float2 erodedGradUV;
                 float drainage;
-                EvaluateRunevisionErosion(IN.uv, 4, hEroded, erodedGradUV, drainage);
+                EvaluateRunevisionErosion(IN.uv, 4, 4, riverSuppress, hEroded, erodedGradUV, drainage);
 
                 float3 sunDir = normalize(_SunDir.xyz);
                 float3 viewDir = normalize(_WorldSpaceCameraPos - IN.positionWS);
@@ -474,50 +475,58 @@ Shader "Unlit/RegionalTerrainErosion"
                     return half4(waterCol, 1.0);
                 }
 
-                // World-space analytical surface normal matching the 3D alpine height curve
-                float alpineDerivBoost = 1.0 + 0.45 * smoothstep(0.25, 0.85, hEroded);
+                // Subtle fine rock micro-grain normal so mountains read as natural sculpted stone rather than smooth clay
+                float3 microN = ValueNoise2DGrad((IN.uv + _SeedOffset.xy) * 72.0);
+                float microAmt = smoothstep(0.14, 0.48, hEroded) * 0.18;
+
+                float alpineDerivBoost = 1.0 + 0.48 * smoothstep(0.22, 0.82, hEroded);
                 float3 normalWS = normalize(float3(
-                    -erodedGradUV.x * gradScale * alpineDerivBoost,
+                    -erodedGradUV.x * gradScale * alpineDerivBoost - microN.y * microAmt,
                     1.0,
-                    -erodedGradUV.y * gradScale * alpineDerivBoost));
+                    -erodedGradUV.y * gradScale * alpineDerivBoost - microN.z * microAmt));
                 float slopeSteep = 1.0 - saturate(normalWS.y);
 
                 half3 surfCol = albedoTex.rgb;
 
-                // Exposed granite/cliff rock on steep eroded mountain slopes & gully walls
-                float rockFactor = smoothstep(0.16, 0.46, slopeSteep) * smoothstep(0.10, 0.30, hEroded);
-                half3 cliffTint = lerp(_CliffColor.rgb, _CliffColor.rgb * half3(1.12, 1.03, 0.90), saturate(1.0 - moisture));
-                surfCol = lerp(surfCol, cliffTint, rockFactor * 0.80);
+                // Exposed granite/cliff rock on steep mountain slopes, ridges & gully walls
+                float rockFactor = smoothstep(0.08, 0.30, slopeSteep) * smoothstep(0.10, 0.34, hEroded);
+                float rockVar = 0.88 + 0.24 * microN.x;
+                half3 cliffTint = lerp(_CliffColor.rgb, _CliffColor.rgb * half3(1.12, 1.03, 0.90), saturate(1.0 - moisture)) * rockVar;
+                surfCol = lerp(surfCol, cliffTint, rockFactor * 0.86);
 
-                // Subtle lush valley floor vegetation or arid scree inside deep gullies
-                half3 valleyTint = lerp(half3(0.30, 0.27, 0.23), half3(0.16, 0.36, 0.16), moisture);
+                // Moist alluvial gully floors vs darker talus scree in arid mountains
+                half3 valleyTint = lerp(half3(0.32, 0.29, 0.25), half3(0.16, 0.36, 0.16), moisture);
                 surfCol = lerp(surfCol, valleyTint, drainage * 0.24 * (1.0 - snowMask));
 
-                // Alpine snow caps + snow-filled couloirs inside shaded high-altitude gullies
-                float effectiveSnow = saturate(snowMask + smoothstep(0.62, 0.90, hEroded) * 0.65 + drainage * smoothstep(0.34, 0.60, hEroded) * 0.35 - rockFactor * 0.48);
-                surfCol = lerp(surfCol, _SnowColor.rgb, smoothstep(0.28, 0.66, effectiveSnow));
+                // Alpine snow caps on high peaks + snow-filled couloirs inside shaded high-altitude gullies
+                float effectiveSnow = saturate(
+                    snowMask
+                    + smoothstep(0.54, 0.84, hEroded) * 0.72
+                    + drainage * smoothstep(0.32, 0.56, hEroded) * 0.38
+                    - rockFactor * 0.42);
+                surfCol = lerp(surfCol, _SnowColor.rgb, smoothstep(0.26, 0.64, effectiveSnow));
 
-                // Flowing Voronoi rivers & mountain lakes
-                if (riverMask > 0.08)
+                // Flowing Voronoi rivers & mountain lakes sitting down inside carved valleys
+                if (riverMask > 0.10)
                 {
-                    float rm = smoothstep(0.08, 0.55, riverMask);
+                    float rm = smoothstep(0.10, 0.58, riverMask);
                     float3 halfVec = normalize(sunDir + viewDir);
-                    float riverSpec = pow(saturate(dot(normalWS, halfVec)), 54.0) * 0.32;
-                    half3 riverCol = half3(0.12, 0.46, 0.76) + riverSpec.xxx;
+                    float riverSpec = pow(saturate(dot(normalWS, halfVec)), 58.0) * 0.34;
+                    half3 riverCol = half3(0.10, 0.42, 0.72) + riverSpec.xxx;
                     surfCol = lerp(surfCol, riverCol, rm);
                 }
 
                 // Studio directional sunlight + sky hemisphere ambient + subtle gully crevice AO
                 float ndl = saturate(dot(normalWS, sunDir));
                 float skyHemi = 0.5 + 0.5 * normalWS.y;
-                float ao = 1.0 - drainage * 0.22;
+                float ao = 1.0 - drainage * 0.24;
 
-                half3 sunLight = half3(1.06, 0.99, 0.89) * ndl;
-                half3 skyAmb = lerp(half3(0.26, 0.28, 0.32), half3(0.38, 0.48, 0.62), skyHemi) * 0.70;
+                half3 sunLight = half3(1.08, 1.00, 0.90) * ndl;
+                half3 skyAmb = lerp(half3(0.25, 0.27, 0.31), half3(0.38, 0.48, 0.62), skyHemi) * 0.68;
                 half3 litCol = surfCol * (sunLight + skyAmb) * ao;
 
                 float dist = length(_WorldSpaceCameraPos - IN.positionWS);
-                float fog = saturate((dist - 28.0) / 60.0) * 0.30;
+                float fog = saturate((dist - 28.0) / 60.0) * 0.28;
                 litCol = lerp(litCol, half3(0.58, 0.72, 0.86), fog);
 
                 return half4(litCol, 1.0);
