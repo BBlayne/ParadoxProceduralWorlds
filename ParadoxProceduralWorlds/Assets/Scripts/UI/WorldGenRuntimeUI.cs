@@ -55,10 +55,14 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Text _provincesValueText;
     private Slider _realmsSlider;
     private Text _realmsValueText;
+    private Slider _polarCordonSlider;
+    private Text _polarCordonValueText;
     private Toggle _toggleFantasyOres;
     private InputField _seedInput;
     private Dropdown _projectionDropdown;
     private Dropdown _viewModeDropdown;
+    private Toggle _toggleHidePolarCaps;
+    private Toggle _togglePolarDebug;
     private Toggle _toggleCoastlines;
     private Toggle _toggleMicroIslands;
     private Toggle _toggleRivers;
@@ -328,6 +332,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
             _settingsBody.transform, "Civilizations (Optional)", 0f, 36f, 0f, wholeNumbers: true,
             val => _realmsValueText.text = $"{Mathf.RoundToInt(val)}");
 
+        // Polar Cordon latitude slider (consolidates extreme Arctic/Antarctic cells poleward of this latitude)
+        (_polarCordonSlider, _polarCordonValueText) = CreateLabeledSlider(
+            _settingsBody.transform, "Polar Cordon Lat", 65f, 86f, 77f, wholeNumbers: true,
+            val => _polarCordonValueText.text = $"±{Mathf.RoundToInt(val)}°");
+
         _toggleFantasyOres = CreateToggle(_settingsBody.transform, "Include Fantasy Ores (Mithril / StarMetal)", false, null);
 
         // Seed row
@@ -389,6 +398,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
             OnViewModeChanged);
 
         // Stackable Overlay Toggles
+        _toggleHidePolarCaps = CreateToggle(_settingsBody.transform, "Consolidate / Hide Polar Caps", true, OnPolarDisplayToggleChanged);
+        _togglePolarDebug = CreateToggle(_settingsBody.transform, "Polar Debug (Inspect Polar Cells)", false, OnPolarDisplayToggleChanged);
         _toggleCoastlines = CreateToggle(_settingsBody.transform, "Fractal Coastline Ink", true, OnOverlayToggleChanged);
         _toggleMicroIslands = CreateToggle(_settingsBody.transform, "Sub-Cell Archipelagos & Skerries", true, OnOverlayToggleChanged);
         _toggleRivers = CreateToggle(_settingsBody.transform, "Winding Rivers & Drainage Network", true, OnOverlayToggleChanged);
@@ -670,6 +681,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         }
 
         var sb = new StringBuilder();
+        if (data.CellIsPolarCordoned != null && data.CellIsPolarCordoned[cellId])
+            sb.AppendLine("<b><color=#A8DEFF>[Cordoned Polar Cap — Debug View]</color></b>");
         sb.AppendLine($"Position: ({pos.X:F1}, {pos.Y:F1})  |  Lat: {Mathf.Abs(latDeg):F1}°{(latDeg >= 0 ? "N" : "S")}");
         sb.AppendLine($"Surface: {surfaceText}  |  Crust: {data.CellCrustType[cellId]}");
         sb.AppendLine($"Biome: <b><color={biomeHex}>{biome}</color></b>  |  Landmass: {landmassLabel}");
@@ -814,6 +827,17 @@ public class WorldGenRuntimeUI : MonoBehaviour
         }
     }
 
+    private void OnPolarDisplayToggleChanged(bool _)
+    {
+        if (_suppressCallbacks) return;
+        var wg = WorldGenerator.WorldGeneratorInstance;
+        if (wg == null) return;
+
+        wg.OverlayOptions = ReadOverlayOptionsFromUI();
+        wg.RefreshBaseMapView();
+        wg.RefreshOverlays();
+    }
+
     private void OnOverlayToggleChanged(bool _)
     {
         if (_suppressCallbacks) return;
@@ -845,7 +869,9 @@ public class WorldGenRuntimeUI : MonoBehaviour
             ShowResources = _toggleResources.isOn,
             ShowOceanCurrents = _toggleOceanCurrents.isOn,
             ShowWindArrows = _toggleWinds.isOn,
-            ShowCellWireframe = _toggleWireframe.isOn
+            ShowCellWireframe = _toggleWireframe.isOn,
+            HidePolarCaps = _toggleHidePolarCaps.isOn,
+            PolarDebugInspect = _togglePolarDebug.isOn
         };
     }
 
@@ -891,6 +917,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         config.IncludeFantasyResources = _toggleFantasyOres.isOn;
         config.TargetLandProvinces = Mathf.Clamp(Mathf.RoundToInt(_provincesSlider.value / 20f) * 20, 80, 1200);
         config.NumCivilizations = Mathf.RoundToInt(_realmsSlider.value);
+        config.ConsolidatePolarCaps = _toggleHidePolarCaps.isOn || wg.ConsolidatePolarCaps;
+        config.PolarCordonLatitude = Mathf.Clamp(_polarCordonSlider.value / 90f, 0.65f, 0.96f);
         config.CylindricalWrapX = wg.CylindricalWrapX;
         config.LloydRelaxationIterations = wg.LloydRelaxationIterations;
         config.SiteLayout = wg.SiteLayout;
@@ -911,6 +939,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         wg.IncludeFantasyResources = config.IncludeFantasyResources;
         wg.TargetLandProvinces = config.TargetLandProvinces;
         wg.NumCivilizations = config.NumCivilizations;
+        wg.ConsolidatePolarCaps = config.ConsolidatePolarCaps;
+        wg.PolarCordonLatitude = config.PolarCordonLatitude;
         wg.MapViewMode = (EMapViewMode)_viewModeDropdown.value;
         wg.OverlayOptions = ReadOverlayOptionsFromUI();
 
@@ -999,6 +1029,10 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _realmsSlider.value = Mathf.Clamp(wg.NumCivilizations, 0, 36);
         _realmsValueText.text = $"{Mathf.RoundToInt(_realmsSlider.value)}";
 
+        float cordonDeg = Mathf.Clamp(Mathf.Round(wg.PolarCordonLatitude * 90f), 65f, 86f);
+        _polarCordonSlider.value = cordonDeg;
+        _polarCordonValueText.text = $"±{Mathf.RoundToInt(cordonDeg)}°";
+
         _toggleFantasyOres.isOn = wg.IncludeFantasyResources;
 
         if (!string.IsNullOrEmpty(wg.SeedString))
@@ -1008,6 +1042,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _projectionDropdown.RefreshShownValue();
         _viewModeDropdown.value = (int)wg.MapViewMode;
         _viewModeDropdown.RefreshShownValue();
+        _toggleHidePolarCaps.isOn = wg.OverlayOptions.HidePolarCaps;
+        _togglePolarDebug.isOn = wg.OverlayOptions.PolarDebugInspect;
         _toggleCoastlines.isOn = wg.OverlayOptions.ShowCoastlines;
         _toggleMicroIslands.isOn = wg.OverlayOptions.ShowMicroIslands;
         _toggleRivers.isOn = wg.OverlayOptions.ShowRivers;

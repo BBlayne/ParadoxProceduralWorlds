@@ -551,6 +551,48 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 $"NorthPlate#1={data.Plates[1].CellCount} cells ({northCapCells} cap), PolarBoundaryPinchEdges={polarBoundaryEdges}");
         }
 
+        [Test]
+        public void PolarCordon_ConsolidatesExtremePolesIntoImpassableCaps_WhilePreservingUnderlyingData()
+        {
+            var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
+            config.ConsolidatePolarCaps = true;
+            config.PolarCordonLatitude = 0.85f;
+            WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
+
+            Assert.That(data.PolarCordonedCellCount, Is.GreaterThan(50), "Expected polar cells poleward of +-76.5 deg to be cordoned.");
+
+            int polarCapProvs = 0;
+            for (int i = 0; i < data.NumProvinces; i++)
+            {
+                if (data.Provinces[i].IsPolarCap)
+                {
+                    polarCapProvs++;
+                    Assert.That(data.Provinces[i].IsImpassable, Is.True);
+                }
+            }
+            Assert.That(polarCapProvs, Is.GreaterThanOrEqualTo(2));
+            Assert.That(polarCapProvs, Is.LessThanOrEqualTo(4), "All cordoned polar cells must consolidate into at most 4 cap provinces (N/S land & ice sea).");
+
+            // Underlying cells retain full tectonic & geographic data for debug or regional polar maps
+            for (int c = 0; c < data.NumCells; c++)
+            {
+                if (!data.CellIsPolarCordoned[c]) continue;
+                Assert.That(data.CellPlateId[c], Is.GreaterThanOrEqualTo(0));
+                int pid = data.CellProvinceId[c];
+                Assert.That(data.Provinces[pid - 1].IsPolarCap, Is.True);
+            }
+
+            // No strategic straits inside cordoned polar caps
+            for (int s = 0; s < data.NumStraits; s++)
+            {
+                Assert.That(data.CellIsPolarCordoned[data.Straits[s].CellA], Is.False);
+                Assert.That(data.CellIsPolarCordoned[data.Straits[s].CellB], Is.False);
+            }
+
+            TestContext.WriteLine(
+                $"[Polar Cordon 10k] CordonedCells={data.PolarCordonedCellCount}, ConsolidatedCapProvs={polarCapProvs}");
+        }
+
         private static double TriArea3D(
             double x0, double y0, double z0,
             double x1, double y1, double z1,

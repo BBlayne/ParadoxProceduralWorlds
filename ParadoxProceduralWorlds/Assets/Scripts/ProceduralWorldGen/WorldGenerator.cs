@@ -183,6 +183,9 @@ public partial class WorldGenerator : MonoBehaviour
 	public int TargetLandProvinces = 320;
 	[Range(0, 40)]
 	public int NumCivilizations = 0;
+	public bool ConsolidatePolarCaps = true;
+	[Range(0.65f, 0.96f)]
+	public float PolarCordonLatitude = 0.85f;
 	public bool ShowLiveGenerationStages = true;
 	public bool bIsRandomFloodFill = false;
 	public bool bOutputDebugMaps = false;
@@ -266,6 +269,8 @@ public partial class WorldGenerator : MonoBehaviour
 		IncludeFantasyResources = defaultCfg.IncludeFantasyResources;
 		TargetLandProvinces = defaultCfg.TargetLandProvinces;
 		NumCivilizations = defaultCfg.NumCivilizations;
+		ConsolidatePolarCaps = defaultCfg.ConsolidatePolarCaps;
+		PolarCordonLatitude = defaultCfg.PolarCordonLatitude;
 		Preset = WorldPreset.EarthLike;
 		MapViewMode = EMapViewMode.TerrainRelief;
 		OverlayOptions = MapOverlayOptions.Default;
@@ -326,6 +331,8 @@ public partial class WorldGenerator : MonoBehaviour
 		config.NumTectonicPlates = Mathf.Clamp(NumberOfTectonicPlates, 4, 30);
 		config.NumContinents = Mathf.Clamp(NumberOfContinents, 1, 14);
 		config.LandToWaterRatio = Mathf.Clamp(WorldLandmassPercentage, 0.05f, 0.90f);
+		config.ConsolidatePolarCaps = ConsolidatePolarCaps;
+		config.PolarCordonLatitude = Mathf.Clamp(PolarCordonLatitude, 0.65f, 0.96f);
 
 		GenerateWorldWithConfig(config);
 	}
@@ -549,7 +556,7 @@ public partial class WorldGenerator : MonoBehaviour
 			$"Land={worldData.ComputeActualLandFraction() * 100f:F1}% | Plates={worldData.NumPlates} | " +
 			$"Rivers={worldData.NumRiverEdges} edges | Lakes={worldData.NumLakes}");
 
-		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
+		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode, ShouldHidePolarCaps());
 		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
 		_vectorMapRenderer.SetOverlays(worldData, OverlayOptions);
 
@@ -595,13 +602,15 @@ public partial class WorldGenerator : MonoBehaviour
 		if (_cachedFilledMesh != null) Destroy(_cachedFilledMesh);
 		_cachedFilledMesh = DualMeshUnityMeshBuilder.BuildVoronoiFilledMesh(mesh, ProjectionMode, duplicateSeamCells: mesh.IsCylindrical);
 
-		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
+		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode, ShouldHidePolarCaps());
 		_vectorMapRenderer.SetBaseMeshAndPalette(mesh, _cachedFilledMesh, cellColors);
 		_vectorMapRenderer.SetOverlays(worldData, OverlayOptions);
 
 		if (SelectedCellId >= 0 && SelectedCellId < worldData.NumCells)
 			_vectorMapRenderer.SetSelection(worldData, SelectedCellId);
 	}
+
+	public bool ShouldHidePolarCaps() => OverlayOptions.HidePolarCaps && !OverlayOptions.PolarDebugInspect;
 
 	/// <summary>Updates the live GPU vector map's cell palette texture instantaneously without rebuilding geometry.</summary>
 	public void RefreshBaseMapView()
@@ -611,7 +620,7 @@ public partial class WorldGenerator : MonoBehaviour
 
 		EnsureVectorMapRenderer();
 		WorldMapData worldData = CurrentWorld.worldData;
-		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode);
+		Color32[] cellColors = WorldMapOverlayRenderer.BuildCellPalette(worldData, MapViewMode, ShouldHidePolarCaps());
 		_vectorMapRenderer.UpdatePaletteOnly(worldData.NumCells, cellColors);
 	}
 
@@ -622,6 +631,11 @@ public partial class WorldGenerator : MonoBehaviour
 			return;
 
 		EnsureVectorMapRenderer();
+		if (SelectedCellId >= 0 && SelectedCellId < CurrentWorld.worldData.NumCells &&
+		    CurrentWorld.worldData.CellIsPolarCordoned[SelectedCellId] && ShouldHidePolarCaps())
+		{
+			ClearSelection();
+		}
 		_vectorMapRenderer.SetOverlays(CurrentWorld.worldData, OverlayOptions);
 	}
 
@@ -770,6 +784,12 @@ public partial class WorldGenerator : MonoBehaviour
 		if (CurrentWorld == null || CurrentWorld.worldData == null || cellId < 0 || cellId >= CurrentWorld.worldData.NumCells)
 		{
 			ClearSelection();
+			return;
+		}
+
+		// Cordoned polar cap cells are unclickable by default unless Polar Debug Inspect is enabled
+		if (CurrentWorld.worldData.CellIsPolarCordoned[cellId] && ShouldHidePolarCaps())
+		{
 			return;
 		}
 

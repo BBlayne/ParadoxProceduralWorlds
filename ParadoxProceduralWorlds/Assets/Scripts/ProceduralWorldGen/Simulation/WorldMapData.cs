@@ -164,6 +164,7 @@ namespace ProceduralWorldGen.Simulation
         public bool IsSeaZone;
         public bool IsLake;
         public bool IsImpassable;
+        public bool IsPolarCap;
         public int LandmassId;
         public int StateId;
         public int RegionId;
@@ -374,6 +375,9 @@ namespace ProceduralWorldGen.Simulation
         public int[] CellRegionId { get; }
         /// <summary>1-based Sovereign Realm / Civilization ID (0 for uncolonized frontier or ocean).</summary>
         public int[] CellRealmId { get; }
+        /// <summary>True for extreme Arctic/Antarctic cells consolidated into impassable polar caps (underlying data preserved for debug/regional polar maps).</summary>
+        public bool[] CellIsPolarCordoned { get; }
+        public int PolarCordonedCellCount { get; set; }
         public float[] CellLatitude { get; }
         public float[] CellTemperature { get; }
         public float[] CellWindX { get; }
@@ -465,6 +469,7 @@ namespace ProceduralWorldGen.Simulation
             CellStateId = new int[numCells];
             CellRegionId = new int[numCells];
             CellRealmId = new int[numCells];
+            CellIsPolarCordoned = new bool[numCells];
             CellLatitude = new float[numCells];
             CellTemperature = new float[numCells];
             CellWindX = new float[numCells];
@@ -556,6 +561,19 @@ namespace ProceduralWorldGen.Simulation
         public static bool IsDivergent(PlateBoundaryType type) =>
             type == PlateBoundaryType.DivergentRidge ||
             type == PlateBoundaryType.DivergentRift;
+
+        public void RecomputePolarCordon(bool consolidate, float cordonLatitude)
+        {
+            int count = 0;
+            float thresh = Math.Max(0.55f, Math.Min(0.99f, cordonLatitude));
+            for (int c = 0; c < NumCells; c++)
+            {
+                bool cordoned = consolidate && Math.Abs(CellLatitude[c]) >= thresh;
+                CellIsPolarCordoned[c] = cordoned;
+                if (cordoned) count++;
+            }
+            PolarCordonedCellCount = count;
+        }
 
         public float ComputeActualLandFraction()
         {

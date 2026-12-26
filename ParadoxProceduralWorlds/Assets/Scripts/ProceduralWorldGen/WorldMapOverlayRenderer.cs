@@ -46,6 +46,8 @@ public struct MapOverlayOptions
     public bool ShowOceanCurrents;
     public bool ShowWindArrows;
     public bool ShowCellWireframe;
+    public bool HidePolarCaps;
+    public bool PolarDebugInspect;
 
     public static MapOverlayOptions Default => new MapOverlayOptions
     {
@@ -64,7 +66,9 @@ public struct MapOverlayOptions
         ShowResources = false,
         ShowOceanCurrents = false,
         ShowWindArrows = false,
-        ShowCellWireframe = false
+        ShowCellWireframe = false,
+        HidePolarCaps = true,
+        PolarDebugInspect = false
     };
 }
 
@@ -201,9 +205,15 @@ public static class WorldMapOverlayRenderer
 
     /// <summary>
     /// Builds per-cell RGBA32 colors for the selected base view mode (including subtle directional
-    /// hillshading in TerrainRelief mode).
+    /// hillshading in TerrainRelief mode). When <paramref name="hidePolarCaps"/> is true, cordoned
+    /// extreme polar cells render as a unified smooth impassable ice cap while keeping underlying data intact.
     /// </summary>
     public static Color32[] BuildCellPalette(WorldMapData data, EMapViewMode viewMode)
+    {
+        return BuildCellPalette(data, viewMode, hidePolarCaps: false);
+    }
+
+    public static Color32[] BuildCellPalette(WorldMapData data, EMapViewMode viewMode, bool hidePolarCaps)
     {
         int n = data.NumCells;
         var colors = new Color32[n];
@@ -759,6 +769,37 @@ public static class WorldMapOverlayRenderer
                     colors[c] = col;
                 }
                 break;
+            }
+        }
+
+        // Visually consolidate cordoned extreme polar caps into one clean frosted impassable cap
+        // (toggleable off via Polar Debug so underlying polar cells remain inspectable anytime)
+        if (hidePolarCaps && data.CellIsPolarCordoned != null && data.PolarCordonedCellCount > 0)
+        {
+            Color32 capColor;
+            switch (viewMode)
+            {
+                case EMapViewMode.Volcanism:
+                case EMapViewMode.Resources:
+                case EMapViewMode.AncientOrogeny:
+                case EMapViewMode.SoilFertility:
+                case EMapViewMode.Rainfall:
+                    capColor = new Color32(30, 42, 58, 255);
+                    break;
+                case EMapViewMode.TectonicPlates:
+                case EMapViewMode.CrustType:
+                case EMapViewMode.Watersheds:
+                    capColor = new Color32(46, 62, 82, 255);
+                    break;
+                default:
+                    capColor = new Color32(214, 226, 238, 255);
+                    break;
+            }
+
+            for (int c = 0; c < n; c++)
+            {
+                if (data.CellIsPolarCordoned[c])
+                    colors[c] = capColor;
             }
         }
 

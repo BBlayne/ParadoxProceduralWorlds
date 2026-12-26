@@ -42,6 +42,10 @@ namespace ProceduralWorldGen.Simulation
         public bool CylindricalWrapX;
         /// <summary>When true (default for worlds), builds a true equal-area Fibonacci-sphere closed DualMesh (Euler V-E+F = 2) with zero polar pinching.</summary>
         public bool SphericalGlobe;
+        /// <summary>When true, consolidates cells poleward of <see cref="PolarCordonLatitude"/> into impassable polar caps (retaining underlying cells for debug/polar-map export).</summary>
+        public bool ConsolidatePolarCaps;
+        /// <summary>Normalized |latitude| threshold (0..1 -> 0°..90°, default 0.85 ≈ 76.5°) where playable cells end and consolidated polar caps begin.</summary>
+        public float PolarCordonLatitude;
 
         public SiteLayoutMode SiteLayout;
         public double SiteJitter;
@@ -99,6 +103,8 @@ namespace ProceduralWorldGen.Simulation
                 TargetNumCells = Math.Max(100, targetCells),
                 CylindricalWrapX = true,
                 SphericalGlobe = true,
+                ConsolidatePolarCaps = true,
+                PolarCordonLatitude = 0.85f,
                 SiteLayout = SiteLayoutMode.JitteredGrid,
                 SiteJitter = 0.75,
                 LloydRelaxationIterations = 1,

@@ -64,6 +64,9 @@ namespace ProceduralWorldGen.Simulation
         {
             var rng = new Random(unchecked(data.Config.Seed * 524287 + 7901));
 
+            float cordonLat = data.Config.PolarCordonLatitude > 0.1f ? data.Config.PolarCordonLatitude : 0.85f;
+            data.RecomputePolarCordon(data.Config.ConsolidatePolarCaps, cordonLat);
+
             BuildProvincesAndSeaZones(data, rng);
             DetectStrategicMaritimeStraits(data, rng);
             BuildStates(data, rng);
@@ -105,6 +108,13 @@ namespace ProceduralWorldGen.Simulation
 
             for (int c = 0; c < numCells; c++)
             {
+                // Cordoned polar cap cells are consolidated into dedicated impassable polar cap regions below
+                if (data.CellIsPolarCordoned[c])
+                {
+                    cellWeight[c] = 0.05f;
+                    continue;
+                }
+
                 if (data.CellIsLand[c] && !data.CellIsLake[c])
                 {
                     float f = data.CellSoilFertility[c];
@@ -149,7 +159,7 @@ namespace ProceduralWorldGen.Simulation
                     if (lm.Category != LandmassCategory.Continent && lm.Category != LandmassCategory.MajorIsland)
                         continue;
                     int sc = lm.SeedCell;
-                    if (sc >= 0 && sc < numCells && data.CellIsLand[sc] && !data.CellIsLake[sc] && usedSeeds.Add(sc))
+                    if (sc >= 0 && sc < numCells && !data.CellIsPolarCordoned[sc] && data.CellIsLand[sc] && !data.CellIsLake[sc] && usedSeeds.Add(sc))
                     {
                         seedCells.Add(sc);
                         seedIsSea.Add(false);
@@ -204,8 +214,8 @@ namespace ProceduralWorldGen.Simulation
                     int he = cellEdges[k];
                     int nb = mesh.DestCell(he);
 
-                    // Strictly respect coastlines & inland lakes!
-                    if (data.CellIsLand[nb] != curLand || data.CellIsLake[nb] != curLake)
+                    // Strictly respect coastlines, inland lakes, and the polar cordon boundary!
+                    if (data.CellIsPolarCordoned[nb] || data.CellIsLand[nb] != curLand || data.CellIsLake[nb] != curLake)
                         continue;
 
                     int edgeId = mesh.EdgeOfHalfEdge(he);
@@ -265,6 +275,43 @@ namespace ProceduralWorldGen.Simulation
             var lakeOrIslandIsSea = new Dictionary<int, (bool isSea, bool isLake, int seedCell)>();
             var bfsQ = new Queue<int>(128);
 
+            // 5. Consolidate cordoned North & South Polar Caps into clean impassable cap provinces
+            //    (preserving land vs sea separation so provinces never mix land & ocean)
+            int northPolarLandId = 0, northPolarSeaId = 0, southPolarLandId = 0, southPolarSeaId = 0;
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsPolarCordoned[c]) continue;
+                bool isNorth = data.CellLatitude[c] >= 0f;
+                bool isLand = data.CellIsLand[c] && !data.CellIsLake[c];
+                if (isNorth)
+                {
+                    if (isLand)
+                    {
+                        if (northPolarLandId == 0) northPolarLandId = nextProvId++;
+                        cellProv[c] = northPolarLandId;
+                    }
+                    else
+                    {
+                        if (northPolarSeaId == 0) northPolarSeaId = nextProvId++;
+                        cellProv[c] = northPolarSeaId;
+                    }
+                }
+                else
+                {
+                    if (isLand)
+                    {
+                        if (southPolarLandId == 0) southPolarLandId = nextProvId++;
+                        cellProv[c] = southPolarLandId;
+                    }
+                    else
+                    {
+                        if (southPolarSeaId == 0) southPolarSeaId = nextProvId++;
+                        cellProv[c] = southPolarSeaId;
+                    }
+                }
+            }
+
+            // 5b. Assign remaining disconnected playable islands & inland lakes to their own provinces
             for (int c = 0; c < numCells; c++)
             {
                 if (cellProv[c] != 0) continue;
@@ -319,6 +366,8 @@ namespace ProceduralWorldGen.Simulation
             var provHasCoast = new bool[totalProvs + 1];
             var provIsSea = new bool[totalProvs + 1];
             var provIsLake = new bool[totalProvs + 1];
+            var provIsPolarCap = new bool[totalProvs + 1];
+            var provIsNorthPolar = new bool[totalProvs + 1];
             var provLandmass = new int[totalProvs + 1];
             var provBestCapCell = new int[totalProvs + 1];
             var provBestCapScore = new float[totalProvs + 1];
@@ -347,6 +396,12 @@ namespace ProceduralWorldGen.Simulation
                 if (!data.CellIsLand[c]) provIsSea[p] = true;
                 else if (data.CellIsLake[c]) provIsLake[p] = true;
                 else provLandmass[p] = data.CellContinentId[c];
+
+                if (data.CellIsPolarCordoned[c])
+                {
+                    provIsPolarCap[p] = true;
+                    if (data.CellLatitude[c] >= 0f) provIsNorthPolar[p] = true;
+                }
 
                 byte b = data.CellBiomeId[c];
                 if (b < 16) provBiomeVotes[p, b]++;
@@ -416,7 +471,8 @@ namespace ProceduralWorldGen.Simulation
 
                 bool isSea = provIsSea[p];
                 bool isLake = provIsLake[p];
-                bool isImpassable = !isSea && !isLake && (avgIce >= 0.55f || avgElev >= 0.78f);
+                bool isPolarCap = provIsPolarCap[p];
+                bool isImpassable = isPolarCap || (!isSea && !isLake && (avgIce >= 0.55f || avgElev >= 0.78f));
 
                 if (isSea) seaZoneCount++;
                 else if (!isLake) landProvCount++;
@@ -433,9 +489,18 @@ namespace ProceduralWorldGen.Simulation
                 var nbs = new int[adjSets[p].Count];
                 adjSets[p].CopyTo(nbs);
 
-                string pName = isSea
-                    ? GenerateUniqueName(rng, usedNames, "Sea")
-                    : (isLake ? GenerateUniqueName(rng, usedNames, "Lake") : GenerateUniqueName(rng, usedNames, null));
+                string pName;
+                if (isPolarCap)
+                {
+                    string hemi = provIsNorthPolar[p] ? "North" : "South";
+                    pName = isSea ? $"{hemi} Polar Ice Sea" : $"{hemi} Polar Wasteland";
+                }
+                else
+                {
+                    pName = isSea
+                        ? GenerateUniqueName(rng, usedNames, "Sea")
+                        : (isLake ? GenerateUniqueName(rng, usedNames, "Lake") : GenerateUniqueName(rng, usedNames, null));
+                }
 
                 provinces[p - 1] = new ProvinceInfo
                 {
@@ -444,6 +509,7 @@ namespace ProceduralWorldGen.Simulation
                     IsSeaZone = isSea,
                     IsLake = isLake,
                     IsImpassable = isImpassable,
+                    IsPolarCap = isPolarCap,
                     LandmassId = provLandmass[p],
                     StateId = 0,
                     RegionId = 0,
@@ -519,7 +585,7 @@ namespace ProceduralWorldGen.Simulation
                         int c2 = nb2[j];
                         if (c2 == cA) continue;
 
-                        if (data.CellIsLand[c2] && !data.CellIsLake[c2] && data.CellModernIce[c2] < 0.55f)
+                        if (data.CellIsLand[c2] && !data.CellIsLake[c2] && !data.CellIsPolarCordoned[c2] && data.CellModernIce[c2] < 0.55f)
                         {
                             int lmB = data.CellContinentId[c2];
                             int pB = data.CellProvinceId[c2];
@@ -528,7 +594,7 @@ namespace ProceduralWorldGen.Simulation
                                 RecordStraitCandidate(mesh, bestByPair, cA, c2, lmA, lmB, posA, width: 1);
                             }
                         }
-                        else if (!data.CellIsLand[c2])
+                        else if (!data.CellIsLand[c2] && !data.CellIsPolarCordoned[c2])
                         {
                             // Step 3: width = 2 ocean cells (e.g. English Channel / Gibraltar scale)
                             int cnt3 = mesh.GetCellNeighbors(c2, nb3);
@@ -536,7 +602,7 @@ namespace ProceduralWorldGen.Simulation
                             for (int k = 0; k < lim3; k++)
                             {
                                 int c3 = nb3[k];
-                                if (!data.CellIsLand[c3] || data.CellIsLake[c3] || data.CellModernIce[c3] >= 0.55f) continue;
+                                if (!data.CellIsLand[c3] || data.CellIsLake[c3] || data.CellIsPolarCordoned[c3] || data.CellModernIce[c3] >= 0.55f) continue;
                                 int lmB = data.CellContinentId[c3];
                                 int pB = data.CellProvinceId[c3];
                                 if (lmB > 0 && pB > 0 && lmA != lmB)

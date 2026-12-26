@@ -448,8 +448,12 @@ public class VectorWorldMapRenderer : MonoBehaviour
                           options.ShowPlateBoundaries || options.ShowPlateArrows || options.ShowAncientSutures ||
                           options.ShowHotspots || options.ShowImpactCraters || options.ShowVolcanoes ||
                           options.ShowResources || options.ShowOceanCurrents || options.ShowWindArrows ||
-                          options.ShowCellWireframe;
+                          options.ShowCellWireframe || (options.HidePolarCaps && !options.PolarDebugInspect && data.PolarCordonedCellCount > 0);
         if (!anyEnabled) return null;
+
+        bool maskPoles = options.HidePolarCaps && !options.PolarDebugInspect &&
+                         data.CellIsPolarCordoned != null && data.PolarCordonedCellCount > 0;
+        bool[] cordoned = data.CellIsPolarCordoned;
 
         DualMesh mesh = data.Mesh;
         var verts = new List<Vector3>(49152);
@@ -465,6 +469,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
             for (int i = 0; i < data.MicroIslands.Length; i++)
             {
                 MicroIsland isl = data.MicroIslands[i];
+                if (maskPoles && isl.CellId >= 0 && isl.CellId < data.NumCells && cordoned[isl.CellId]) continue;
                 Color32 reefCol = isl.Archetype == 2
                     ? new Color32(42, 108, 152, 140)
                     : new Color32(58, 184, 212, 155);
@@ -478,6 +483,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
             for (int i = 0; i < data.MicroIslands.Length; i++)
             {
                 MicroIsland isl = data.MicroIslands[i];
+                if (maskPoles && isl.CellId >= 0 && isl.CellId < data.NumCells && cordoned[isl.CellId]) continue;
                 float temp = (isl.CellId >= 0 && isl.CellId < data.NumCells) ? data.CellTemperature[isl.CellId] : 0.5f;
                 float rain = (isl.CellId >= 0 && isl.CellId < data.NumCells) ? data.CellRainfall[isl.CellId] : 0.5f;
 
@@ -524,6 +530,11 @@ public class VectorWorldMapRenderer : MonoBehaviour
             for (int e = 0; e < mesh.NumEdges; e++)
             {
                 if (!data.EdgeIsCoastline[e]) continue;
+                if (maskPoles)
+                {
+                    mesh.GetEdgeCells(e, out int cA, out int cB);
+                    if (cordoned[cA] && cordoned[cB]) continue;
+                }
                 mesh.GetEdgeTriangles(e, out int tA, out int tB);
                 if (tB < 0) continue;
 
@@ -534,12 +545,37 @@ public class VectorWorldMapRenderer : MonoBehaviour
             }
         }
 
+        // 0c. Polar Cordon Perimeter Line (clean border separating playable map cells from consolidated impassable polar caps)
+        if (maskPoles)
+        {
+            Color32 cordonCase = new Color32(28, 48, 72, 190);
+            Color32 cordonEdge = new Color32(168, 216, 244, 225);
+            for (int e = 0; e < mesh.NumEdges; e++)
+            {
+                mesh.GetEdgeCells(e, out int cA, out int cB);
+                if (cordoned[cA] == cordoned[cB]) continue;
+
+                mesh.GetEdgeTriangles(e, out int tA, out int tB);
+                if (tB < 0) continue;
+
+                Point2D a = mesh.TriangleCentroids[tA];
+                Point2D b = mesh.TriangleCentroids[tB];
+                AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b, pixelWidth: 2.6f, cordonCase);
+                AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b, pixelWidth: 1.3f, cordonEdge);
+            }
+        }
+
         // 1. Voronoi wireframe (always crisp 0.9 px wide at any zoom!)
         if (options.ShowCellWireframe)
         {
             Color32 wireCol = new Color32(255, 255, 255, 58);
             for (int e = 0; e < mesh.NumEdges; e++)
             {
+                if (maskPoles)
+                {
+                    mesh.GetEdgeCells(e, out int cA, out int cB);
+                    if (cordoned[cA] && cordoned[cB]) continue;
+                }
                 mesh.GetEdgeTriangles(e, out int tA, out int tB);
                 if (tB < 0) continue;
                 Point2D a = mesh.TriangleCentroids[tA];
@@ -559,6 +595,11 @@ public class VectorWorldMapRenderer : MonoBehaviour
             {
                 float flux = data.EdgeRiverFlux[e];
                 if (flux <= 0f) continue;
+                if (maskPoles)
+                {
+                    mesh.GetEdgeCells(e, out int cA, out int cB);
+                    if (cordoned[cA] && cordoned[cB]) continue;
+                }
 
                 mesh.GetEdgeTriangles(e, out int tA, out int tB);
                 if (tB < 0) continue;
@@ -630,6 +671,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
             for (int e = 0; e < mesh.NumEdges; e++)
             {
                 mesh.GetEdgeCells(e, out int cA, out int cB);
+                if (maskPoles && cordoned[cA] && cordoned[cB]) continue;
                 int pA = data.CellProvinceId[cA];
                 int pB = data.CellProvinceId[cB];
                 if (pA == pB) continue;
@@ -703,6 +745,11 @@ public class VectorWorldMapRenderer : MonoBehaviour
             {
                 PlateBoundaryType bType = data.EdgePlateBoundary[e];
                 if (bType == PlateBoundaryType.None) continue;
+                if (maskPoles)
+                {
+                    mesh.GetEdgeCells(e, out int cA, out int cB);
+                    if (cordoned[cA] && cordoned[cB]) continue;
+                }
 
                 mesh.GetEdgeTriangles(e, out int tA, out int tB);
                 if (tB < 0) continue;
