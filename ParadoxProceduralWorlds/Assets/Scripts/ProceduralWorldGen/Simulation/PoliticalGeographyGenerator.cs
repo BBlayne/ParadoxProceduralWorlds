@@ -282,7 +282,7 @@ namespace ProceduralWorldGen.Simulation
             {
                 if (!data.CellIsPolarCordoned[c]) continue;
                 bool isNorth = data.CellLatitude[c] >= 0f;
-                bool isLand = data.CellIsLand[c] && !data.CellIsLake[c];
+                bool isLand = data.CellIsLand[c];
                 if (isNorth)
                 {
                     if (isLand)

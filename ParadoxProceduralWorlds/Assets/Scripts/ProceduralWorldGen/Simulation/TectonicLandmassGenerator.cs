@@ -1328,6 +1328,49 @@ namespace ProceduralWorldGen.Simulation
             }
 
             data.Hotspots = tracks;
+
+            // Secondary Intraplate Oceanic Volcanic Swells (Bermuda, Canary Islands, Cape Verde, Madeira, Reunion, Mauritius):
+            // Compact deep-ocean volcanic swells scattered across pelagic basins (breaching as isolated islands & atoll banks).
+            float arcDial = Clamp01(data.Config.IslandArcStrength);
+            int swellCount = Math.Max(4, (int)Math.Round((8 + arcDial * 12) * Math.Max(0.5f, 1.0f - data.Config.LandToWaterRatio)));
+            var deepOceanFilter = new bool[numCells];
+            int oceanCandidates = 0;
+            for (int c = 0; c < numCells; c++)
+            {
+                double yNorm = mesh.CellSites[c].Y / mesh.WorldHeight;
+                if (!mesh.CellIsBoundary[c] && yNorm > 0.14 && yNorm < 0.86 &&
+                    data.CellCrustType[c] == CrustType.Oceanic && data.CellHotspotIntensity[c] < 0.20f)
+                {
+                    deepOceanFilter[c] = true;
+                    oceanCandidates++;
+                }
+            }
+
+            if (oceanCandidates >= swellCount * 4)
+            {
+                int[] swellSeeds = PickWellSpacedSeedCells(mesh, swellCount, rng, deepOceanFilter);
+                for (int i = 0; i < swellSeeds.Length; i++)
+                {
+                    int sc = swellSeeds[i];
+                    // ~60% breach sea level cleanly (Bermuda/Canaries/Cape Verde), ~40% form shallow atoll seamount banks
+                    float peak = 0.56f + (float)(rng.NextDouble() * 0.40);
+                    if (peak > data.CellHotspotIntensity[sc])
+                        data.CellHotspotIntensity[sc] = peak;
+
+                    // Occasional 2-3 island mini-cluster (like Canary / Cape Verde / Azores clusters)
+                    int nc = mesh.GetCellNeighbors(sc, neighbors);
+                    int lim = Math.Min(nc, neighbors.Length);
+                    int clusterNeighbor = rng.Next(Math.Max(1, lim));
+                    for (int k = 0; k < lim; k++)
+                    {
+                        int nb = neighbors[k];
+                        if (data.CellCrustType[nb] != CrustType.Oceanic) continue;
+                        float flank = (k == clusterNeighbor && rng.NextDouble() < 0.55) ? peak * 0.84f : peak * 0.52f;
+                        if (flank > data.CellHotspotIntensity[nb])
+                            data.CellHotspotIntensity[nb] = flank;
+                    }
+                }
+            }
         }
 
         #endregion
@@ -1348,8 +1391,13 @@ namespace ProceduralWorldGen.Simulation
 
             var tectonicDelta = new float[numCells];
             var arcSeeds = new float[numCells];
+            var riftAxisDepth = new float[numCells];
+            var backArcSeeds = new float[numCells];
+            var ridgeIslandSeeds = new float[numCells];
             Span<int> neighbors = stackalloc int[64];
             int arcNoiseSeed = data.Config.Seed + 12347;
+            int backArcSeed = data.Config.Seed + 24781;
+            int ridgeIslandSeed = data.Config.Seed + 39113;
 
             for (int edgeId = 0; edgeId < numEdges; edgeId++)
             {
@@ -1371,50 +1419,77 @@ namespace ProceduralWorldGen.Simulation
                 {
                     case PlateBoundaryType.ConvergentCollision:
                         // Cont-Cont collision (Himalayas/Alps) or microplate shelf compression (Sicily/Crete/Corsica)
-                        deltaA = stress * (microInvolved ? 0.80f : 0.96f);
-                        deltaB = stress * (microInvolved ? 0.80f : 0.96f);
+                        deltaA = stress * (microInvolved ? 0.82f : 0.96f);
+                        deltaB = stress * (microInvolved ? 0.82f : 0.96f);
                         break;
 
                     case PlateBoundaryType.ConvergentSubduction:
-                        // Ocean-Cont subduction (Andes/Cascades): cordillera on overriding continental side, deep trench on subducting side
-                        if (data.EdgeOverridingCell[edgeId] == cA ||
-                            (data.EdgeOverridingCell[edgeId] < 0 && data.CellCrustType[cA] == CrustType.Continental))
+                    {
+                        // Ocean-Cont subduction: produces BOTH Andes-style coastal cordilleras AND (where trench rollback
+                        // opens a back-arc basin) Japan / Kuril / Ryukyu detached island arcs separated by a marginal sea!
+                        bool aOverriding = data.EdgeOverridingCell[edgeId] == cA ||
+                            (data.EdgeOverridingCell[edgeId] < 0 && data.CellCrustType[cA] == CrustType.Continental);
+                        int overrideCell = aOverriding ? cA : cB;
+                        int subductCell = aOverriding ? cB : cA;
+
+                        if (aOverriding)
                         {
                             deltaA = stress * 0.88f;
-                            deltaB = -stress * 0.56f;
+                            deltaB = -stress * 0.58f;
                         }
                         else
                         {
-                            deltaA = -stress * 0.56f;
+                            deltaA = -stress * 0.58f;
                             deltaB = stress * 0.88f;
                         }
+
+                        // Coherent low-frequency rollback zone: detaches Japan/Philippines-like arcs via back-arc sea rifting
+                        if (arcScale > 0.25f)
+                        {
+                            Point2D ovPt = mesh.CellSites[overrideCell];
+                            float rollback = (float)SphericalValueNoise(ovPt.X, ovPt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 3.2, backArcSeed);
+                            if (rollback > (microInvolved ? 0.44f : 0.55f))
+                            {
+                                float baStrength = Clamp01((rollback - 0.44f) / 0.48f) * arcScale;
+                                if (baStrength > backArcSeeds[overrideCell])
+                                    backArcSeeds[overrideCell] = baStrength;
+                                // Keep the detached volcanic arc front itself boldly uplifted
+                                float frontArc = Math.Max(0.55f, stress) * arcScale * 0.95f;
+                                if (frontArc > arcSeeds[overrideCell]) arcSeeds[overrideCell] = frontArc;
+                            }
+                        }
                         break;
+                    }
 
                     case PlateBoundaryType.ConvergentOceanicArc:
                     {
-                        // Ocean-Ocean subduction (Japan / Indonesia / Aleutians / Lesser Antilles):
-                        // Deep trench right on the subducting side, volcanic island arc offset behind the trench on overriding plate!
+                        // Ocean-Ocean subduction (Japan / Indonesia / Philippines / New Guinea / Aleutians / Antilles):
+                        // Deep trench on subducting side, multi-scale volcanic island arc & complex clusters on overriding side!
                         bool aOverriding = data.EdgeOverridingCell[edgeId] >= 0
                             ? data.EdgeOverridingCell[edgeId] == cA
                             : data.Plates[pA].Speed <= data.Plates[pB].Speed;
                         int overrideCell = aOverriding ? cA : cB;
                         int subductCell = aOverriding ? cB : cA;
 
-                        if (aOverriding) deltaB = -stress * 0.58f;
-                        else deltaA = -stress * 0.58f;
+                        if (aOverriding) deltaB = -stress * 0.62f;
+                        else deltaA = -stress * 0.62f;
 
-                        // Along-arc periodic noise breaks the volcanic arc into realistic elongated islands rather than a solid wall
+                        // Two-scale 3D spherical noise: broad platform swells (Indonesia/Philippines/Japan) + crisp straits between islands
                         Point2D ovPt = mesh.CellSites[overrideCell];
-                        float arcBreakup = (float)PeriodicValueNoise2D(
-                            (ovPt.X / mesh.WorldWidth) * 34.0,
-                            (ovPt.Y / mesh.WorldHeight) * 18.0,
-                            34,
-                            arcNoiseSeed);
+                        float arcSwell = (float)SphericalValueNoise(ovPt.X, ovPt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 5.5, arcNoiseSeed + 503);
+                        float arcBreakup = (float)SphericalValueNoise(ovPt.X, ovPt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 16.5, arcNoiseSeed);
+                        float combinedArc = arcSwell * 0.55f + arcBreakup * 0.45f;
 
-                        if (arcBreakup > 0.32f && arcScale > 0.05f)
+                        // Microplate & near-shelf collisions build giant Indonesia / New Guinea / Philippines / Borneo scale arcs!
+                        bool nearShelf = baseCrustField[overrideCell] > -0.34f;
+                        float clusterBoost = (microInvolved ? 1.24f : 1.0f) * (nearShelf ? 1.18f : 1.0f);
+                        float threshold = (microInvolved || nearShelf) ? 0.24f : 0.30f;
+
+                        if (combinedArc > threshold && arcScale > 0.05f)
                         {
-                            float arcLift = Math.Max(0.45f, stress) * arcScale * (0.82f + 0.58f * ((arcBreakup - 0.32f) / 0.68f));
-                            // Push arc crest slightly inward (1 ring onto overriding plate) so a trench separates it from the subducting plate
+                            float normArc = (combinedArc - threshold) / (1.0f - threshold);
+                            float arcLift = Math.Max(0.54f, stress) * arcScale * clusterBoost * (0.92f + 0.64f * normArc);
+                            // Push arc crest 1 ring inward onto overriding plate behind the trench
                             int nCount = mesh.GetCellNeighbors(overrideCell, neighbors);
                             int limit = Math.Min(nCount, neighbors.Length);
                             for (int i = 0; i < limit; i++)
@@ -1430,21 +1505,37 @@ namespace ProceduralWorldGen.Simulation
                     }
 
                     case PlateBoundaryType.DivergentRidge:
-                        // Mid-ocean spreading ridge (elevates abyssal seafloor; if crossed by a hotspot -> Iceland!)
-                        deltaA = stress * 0.28f;
-                        deltaB = stress * 0.28f;
+                    {
+                        // Mid-ocean spreading ridge (elevates abyssal seafloor; hot spreading segments breach as Iceland / Ascension / St. Helena!)
+                        deltaA = stress * 0.30f;
+                        deltaB = stress * 0.30f;
+
+                        Point2D pPt = mesh.CellSites[cA];
+                        float ridgeHot = (float)SphericalValueNoise(pPt.X, pPt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 11.5, ridgeIslandSeed);
+                        if (ridgeHot > 0.74f && data.CellCrustType[cA] == CrustType.Oceanic)
+                        {
+                            float rLift = (0.68f + (ridgeHot - 0.74f) * 1.15f) * (0.65f + 0.35f * arcScale);
+                            if (rLift > ridgeIslandSeeds[cA]) ridgeIslandSeeds[cA] = rLift;
+                            if (rLift * 0.85f > ridgeIslandSeeds[cB]) ridgeIslandSeeds[cB] = rLift * 0.85f;
+                        }
                         break;
+                    }
 
                     case PlateBoundaryType.DivergentRift:
-                        // Continental divergent rift (East African Rift / Red Sea / New Zealand calving):
-                        // Deeply depresses crust so seas flood in and calve off microcontinents!
-                        deltaA = -stress * 0.44f;
-                        deltaB = -stress * 0.44f;
+                    {
+                        // Active continental rift (Red Sea / Gulf of California / East African Rift / Madagascar & NZ calving):
+                        // Subsidence is deep enough to genuinely split landmasses open into narrow rifted seas!
+                        float riftMag = Math.Max(0.62f, stress) * 0.86f;
+                        deltaA = -riftMag;
+                        deltaB = -riftMag;
+                        if (riftMag > riftAxisDepth[cA]) riftAxisDepth[cA] = riftMag;
+                        if (riftMag > riftAxisDepth[cB]) riftAxisDepth[cB] = riftMag;
                         break;
+                    }
 
                     case PlateBoundaryType.Transform:
                         // Transform faults create sharp local ridges/islands along margins (e.g. Cuba / Hispaniola / South Island NZ)
-                        float tBoost = microInvolved ? 0.34f : 0.16f;
+                        float tBoost = microInvolved ? 0.38f : 0.18f;
                         deltaA = stress * tBoost;
                         deltaB = -stress * (tBoost * 0.6f);
                         break;
@@ -1452,6 +1543,28 @@ namespace ProceduralWorldGen.Simulation
 
                 if (Math.Abs(deltaA) > Math.Abs(tectonicDelta[cA])) tectonicDelta[cA] = deltaA;
                 if (Math.Abs(deltaB) > Math.Abs(tectonicDelta[cB])) tectonicDelta[cB] = deltaB;
+            }
+
+            // Oceanic Triple Junctions (3 distinct plates meeting on oceanic crust -> Azores / Galapagos / Bouvet volcanic island clusters!)
+            int numTris = mesh.NumTriangles;
+            for (int t = 0; t < numTris; t++)
+            {
+                mesh.GetTriangleCells(t, out int c0, out int c1, out int c2);
+                int p0 = data.CellPlateId[c0];
+                int p1 = data.CellPlateId[c1];
+                int p2 = data.CellPlateId[c2];
+                if (p0 == p1 || p1 == p2 || p2 == p0) continue;
+
+                if (data.CellCrustType[c0] == CrustType.Oceanic &&
+                    data.CellCrustType[c1] == CrustType.Oceanic &&
+                    data.CellCrustType[c2] == CrustType.Oceanic &&
+                    Math.Abs(data.CellLatitude[c0]) < 0.82f)
+                {
+                    float tjLift = 0.78f + 0.18f * arcScale;
+                    if (tjLift > ridgeIslandSeeds[c0]) ridgeIslandSeeds[c0] = tjLift;
+                    if (tjLift > ridgeIslandSeeds[c1]) ridgeIslandSeeds[c1] = tjLift;
+                    if (tjLift > ridgeIslandSeeds[c2]) ridgeIslandSeeds[c2] = tjLift;
+                }
             }
 
             // Diffuse active tectonic uplift/rifts across crust-consistent belt widths
@@ -1480,8 +1593,70 @@ namespace ProceduralWorldGen.Simulation
                 Array.Copy(nextDelta, tectonicDelta, numCells);
             }
 
-            // Give volcanic island arcs a crisp elongated 2-3 ring volcanic chain footprint (Japan/Indonesia/Aleutians)
-            int arcRings = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 10000.0) * 1.4));
+            // Continental Rift Trough + Rift-Shoulder Escarpment Uplift (splits continents cleanly like Red Sea / Madagascar!)
+            var riftDist = new int[numCells];
+            for (int c = 0; c < numCells; c++) riftDist[c] = -1;
+            var riftQ = new Queue<int>(256);
+            for (int c = 0; c < numCells; c++)
+            {
+                if (riftAxisDepth[c] > 0.15f)
+                {
+                    riftDist[c] = 0;
+                    riftQ.Enqueue(c);
+                }
+            }
+            int riftMaxRing = Math.Max(4, (int)Math.Round(Math.Sqrt(numCells / 10000.0) * 2.6));
+            int riftTroughRings = Math.Max(1, riftMaxRing / 2);
+            while (riftQ.Count > 0)
+            {
+                int cur = riftQ.Dequeue();
+                int d = riftDist[cur];
+                if (d >= riftMaxRing) continue;
+                int nc = mesh.GetCellNeighbors(cur, neighbors);
+                int lim = Math.Min(nc, neighbors.Length);
+                for (int i = 0; i < lim; i++)
+                {
+                    int nb = neighbors[i];
+                    if (riftDist[nb] != -1) continue;
+                    riftDist[nb] = d + 1;
+                    riftAxisDepth[nb] = riftAxisDepth[cur];
+                    riftQ.Enqueue(nb);
+                }
+            }
+
+            // Back-Arc Basin Subsidence (opens Sea of Japan / Banda Sea / South China Sea behind rollback subduction arcs!)
+            var backArcDist = new int[numCells];
+            for (int c = 0; c < numCells; c++) backArcDist[c] = -1;
+            var baQ = new Queue<int>(256);
+            for (int c = 0; c < numCells; c++)
+            {
+                if (backArcSeeds[c] > 0.15f)
+                {
+                    backArcDist[c] = 0;
+                    baQ.Enqueue(c);
+                }
+            }
+            int baInnerRing = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 12000.0) * 1.4));
+            int baOuterRing = baInnerRing + Math.Max(3, (int)Math.Round(Math.Sqrt(numCells / 10000.0) * 2.2));
+            while (baQ.Count > 0)
+            {
+                int cur = baQ.Dequeue();
+                int d = backArcDist[cur];
+                if (d >= baOuterRing) continue;
+                int nc = mesh.GetCellNeighbors(cur, neighbors);
+                int lim = Math.Min(nc, neighbors.Length);
+                for (int i = 0; i < lim; i++)
+                {
+                    int nb = neighbors[i];
+                    if (backArcDist[nb] != -1 || data.CellPlateId[nb] != data.CellPlateId[cur]) continue;
+                    backArcDist[nb] = d + 1;
+                    backArcSeeds[nb] = backArcSeeds[cur];
+                    baQ.Enqueue(nb);
+                }
+            }
+
+            // Give volcanic island arcs a robust elongated 3-4 ring archipelago footprint (Japan/Philippines/Indonesia/New Guinea)
+            int arcRings = Math.Max(2, (int)Math.Round(Math.Sqrt(numCells / 10000.0) * 1.75));
             var nextArc = new float[numCells];
             Array.Copy(arcSeeds, nextArc, numCells);
             for (int pass = 0; pass < arcRings; pass++)
@@ -1490,7 +1665,7 @@ namespace ProceduralWorldGen.Simulation
                 {
                     float cur = arcSeeds[c];
                     if (cur < 0.08f) continue;
-                    float spread = cur * 0.72f;
+                    float spread = cur * 0.76f;
                     int nCount = mesh.GetCellNeighbors(c, neighbors);
                     int limit = Math.Min(nCount, neighbors.Length);
                     for (int i = 0; i < limit; i++)
@@ -1501,6 +1676,28 @@ namespace ProceduralWorldGen.Simulation
                     }
                 }
                 Array.Copy(nextArc, arcSeeds, numCells);
+            }
+
+            // Diffuse mid-ocean ridge & triple-junction volcanic island swells (1-2 rings -> Azores / Iceland / Ascension)
+            int ridgeIslRings = Math.Max(1, (int)Math.Round(Math.Sqrt(numCells / 18000.0)));
+            var nextRidgeIsl = new float[numCells];
+            Array.Copy(ridgeIslandSeeds, nextRidgeIsl, numCells);
+            for (int pass = 0; pass < ridgeIslRings; pass++)
+            {
+                for (int c = 0; c < numCells; c++)
+                {
+                    float cur = ridgeIslandSeeds[c];
+                    if (cur < 0.12f) continue;
+                    float spread = cur * 0.68f;
+                    int nCount = mesh.GetCellNeighbors(c, neighbors);
+                    int limit = Math.Min(nCount, neighbors.Length);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        int nb = neighbors[i];
+                        if (spread > nextRidgeIsl[nb]) nextRidgeIsl[nb] = spread;
+                    }
+                }
+                Array.Copy(nextRidgeIsl, ridgeIslandSeeds, numCells);
             }
 
             // Sum continuous raw elevation field BEFORE sea-level slicing!
@@ -1526,12 +1723,42 @@ namespace ProceduralWorldGen.Simulation
                     terrainNoise *= 1.32f;
                 }
 
-                float hotspotLift = data.CellHotspotIntensity[c] * (data.CellCrustType[c] == CrustType.Oceanic ? 0.88f : 0.42f);
+                float hotspotLift = data.CellHotspotIntensity[c] * (data.CellCrustType[c] == CrustType.Oceanic ? 1.02f : 0.44f);
                 float ancientLift = data.CellAncientOrogeny[c] * ancientScale;
                 float tectonicLift = tectonicDelta[c] * mountainScale;
-                float volcanicArcLift = arcSeeds[c] * 0.92f;
+                float volcanicArcLift = arcSeeds[c] * 0.98f;
+                float ridgeIslandLift = ridgeIslandSeeds[c];
 
-                rawElev[c] = baseCrustField[c] + tectonicLift + volcanicArcLift + ancientLift + hotspotLift + terrainNoise;
+                // Apply deep continental rift carving in the trough & modest escarpment uplift on the rift shoulders
+                float riftEffect = 0f;
+                int rd = riftDist[c];
+                if (rd >= 0)
+                {
+                    if (rd <= riftTroughRings)
+                    {
+                        float tNorm = 1.0f - (float)rd / (riftTroughRings + 0.8f);
+                        riftEffect = -riftAxisDepth[c] * (0.48f + 0.42f * tNorm);
+                    }
+                    else if (data.CellCrustType[c] == CrustType.Continental)
+                    {
+                        // Rift shoulder escarpment (Ethiopian Highlands / Red Sea hills)
+                        riftEffect = riftAxisDepth[c] * 0.24f;
+                    }
+                }
+
+                // Apply back-arc sea rifting behind rollback subduction arcs (detaching Japan/Philippines-like arcs from mainland!)
+                float backArcEffect = 0f;
+                int bad = backArcDist[c];
+                if (bad >= baInnerRing && bad <= baOuterRing && data.CellCrustType[c] == CrustType.Continental)
+                {
+                    float mid = 0.5f * (baInnerRing + baOuterRing);
+                    float halfSpan = Math.Max(1.0f, 0.5f * (baOuterRing - baInnerRing) + 0.5f);
+                    float bell = Math.Max(0f, 1.0f - Math.Abs(bad - mid) / halfSpan);
+                    backArcEffect = -backArcSeeds[c] * bell * 0.52f;
+                }
+
+                rawElev[c] = baseCrustField[c] + tectonicLift + volcanicArcLift + ridgeIslandLift +
+                             ancientLift + hotspotLift + riftEffect + backArcEffect + terrainNoise;
             }
 
             // Exact O(N) percentile sea-level solve so the emergent coastline hits Config.LandToWaterRatio cleanly!
