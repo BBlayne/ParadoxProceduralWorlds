@@ -91,6 +91,7 @@ namespace ProceduralWorldGen.Simulation
             GenerateHotspots(data, rng);
             GenerateContinuousElevationAndSliceSeaLevel(data, baseCrustField);
             RefreshLandmassesCoastlinesAndClimate(data);
+            RefineOceanBathymetryAndShelves(data);
             // Apply ancient extinction-class giant meteoric impacts before erosion/glaciation so they weather naturally
             GeologyAndResourcesSimulator.ApplyAncientImpactCraters(data);
         }
@@ -757,12 +758,13 @@ namespace ProceduralWorldGen.Simulation
             for (int c = 0; c < numCells; c++)
                 cratonCoreMask[c] = ownerTerrane[c] != -1;
 
-            int shelfRings = Math.Max(3, (int)Math.Round(Math.Sqrt(numCells / 1500.0) * 1.65));
-            var shelfRingDist = ComputeSignedRingDistance(mesh, cratonCoreMask, maxOutwardRings: shelfRings + 5);
+            int shelfRings = Math.Max(3, (int)Math.Round(Math.Sqrt(numCells / 1500.0) * 1.35));
+            var shelfRingDist = ComputeSignedRingDistance(mesh, cratonCoreMask, maxOutwardRings: shelfRings * 2 + 4);
 
             var baseCrustField = new float[numCells];
             var plateContCounts = new int[data.NumPlates];
             int shelfWaveSeed = data.Config.Seed + 2027;
+            int shelfWidthSeed = data.Config.Seed + 6421;
 
             for (int c = 0; c < numCells; c++)
             {
@@ -779,24 +781,31 @@ namespace ProceduralWorldGen.Simulation
                 else
                 {
                     int outDist = -ring;
-                    if (outDist <= shelfRings)
+                    Point2D pt = mesh.CellSites[c];
+                    // Domain-warped 3D spherical modulation varies shelf width organically (wide shallow bays vs steep narrow margins)
+                    float widthNoise = PeriodicDomainWarpedFbm(pt.X, pt.Y, mesh.WorldWidth, mesh.WorldHeight, shelfWidthSeed, octaves: 3, warpAmp: 0.05);
+                    float localShelfWidth = Math.Max(1.6f, shelfRings * (0.28f + widthNoise * 1.22f));
+
+                    if (outDist <= localShelfWidth)
                     {
-                        // Broad shallow continental shelf with medium+fine ridges -> UK, Sicily, Cuba, Balearics, Sri Lanka, Tasmania!
-                        float shelfT = (float)outDist / (shelfRings + 1);
-                        Point2D pt = mesh.CellSites[c];
-                        float majorShelfRidge = (float)PeriodicValueNoise2D((pt.X / mesh.WorldWidth) * 14.0, (pt.Y / mesh.WorldHeight) * 8.0, 14, shelfWaveSeed);
-                        float fineShelfRidge = (float)PeriodicValueNoise2D((pt.X / mesh.WorldWidth) * 28.0, (pt.Y / mesh.WorldHeight) * 16.0, 28, shelfWaveSeed + 71);
-                        float ridge = majorShelfRidge * 0.68f + fineShelfRidge * 0.32f;
-                        // Slightly deeper immediately off the coast (strait channel), rising into offshore shelf banks & island highs
-                        float straitDip = (outDist <= 2) ? -0.05f : 0.02f;
-                        elev = -0.01f - 0.12f * shelfT + straitDip + (ridge - 0.44f) * 0.38f;
+                        // Organic shallow continental shelf with 3D spherical banks & submerged ridges
+                        float shelfT = (float)outDist / (localShelfWidth + 0.5f);
+                        float smoothT = shelfT * shelfT * (3f - 2f * shelfT);
+                        float majorShelfRidge = (float)SphericalValueNoise(pt.X, pt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 6.5, shelfWaveSeed);
+                        float fineShelfRidge = (float)SphericalValueNoise(pt.X, pt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 14.0, shelfWaveSeed + 71);
+                        float ridge = majorShelfRidge * 0.65f + fineShelfRidge * 0.35f;
+                        float straitDip = (outDist <= 2) ? -0.04f : 0.015f;
+                        elev = -0.01f - 0.20f * smoothT + straitDip + (ridge - 0.45f) * 0.30f;
                         data.CellCrustType[c] = CrustType.Continental;
                     }
                     else
                     {
-                        // Continental slope dropping into deep basaltic oceanic crust
-                        float slopeT = Math.Min(1.0f, (float)(outDist - shelfRings) / 4.0f);
-                        elev = -0.22f - 0.42f * slopeT;
+                        // Smooth continuous continental slope dropping into abyssal basaltic seafloor (no abrupt ring cliff!)
+                        float slopeSpan = Math.Max(2.5f, localShelfWidth * 0.75f + 2.0f);
+                        float slopeT = Math.Min(1.0f, (outDist - localShelfWidth) / slopeSpan);
+                        float smoothSlope = slopeT * slopeT * (3f - 2f * slopeT);
+                        float abyssalVar = (float)SphericalValueNoise(pt.X, pt.Y, mesh.WorldWidth, mesh.WorldHeight, freq: 4.5, shelfWaveSeed + 193);
+                        elev = -0.21f - 0.44f * smoothSlope + (abyssalVar - 0.5f) * 0.12f;
                         data.CellCrustType[c] = CrustType.Oceanic;
                     }
                 }
@@ -1565,6 +1574,84 @@ namespace ProceduralWorldGen.Simulation
                     float norm = Clamp01(-rel / maxOceanBelow);
                     data.CellElevation[c] = Math.Min(-0.01f, -(float)Math.Pow(norm, 0.85));
                 }
+            }
+        }
+
+        /// <summary>
+        /// Harmonizes final ocean bathymetry and continental shelf tags with the ACTUAL post-sea-level coastline:
+        /// - Gives emergent islands & volcanic arcs a natural narrow coastal shallows apron (unless right inside a subduction trench).
+        /// - Smooths out phantom floating shelf bubbles far from any real landmass while preserving real submarine plateaus & mid-ocean ridges.
+        /// </summary>
+        private static void RefineOceanBathymetryAndShelves(WorldMapData data)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            int maxShelfReach = Math.Max(4, (int)Math.Round(Math.Sqrt(numCells / 1500.0) * 1.45));
+
+            // 1. Ensure actual coastlines have realistic littoral shallows (respecting steep subduction trenches)
+            for (int c = 0; c < numCells; c++)
+            {
+                if (data.CellIsLand[c]) continue;
+
+                int cd = data.CellCoastDistance[c];
+                float e = data.CellElevation[c];
+
+                // Active subduction trenches stay deep right up to the arc/cordillera coast
+                bool isTrench = e < -0.68f;
+                if (!isTrench && cd >= 1 && cd <= 3)
+                {
+                    float targetCoastalDepth = cd == 1 ? -0.055f : (cd == 2 ? -0.13f : -0.22f);
+                    float blend = cd == 1 ? 0.62f : (cd == 2 ? 0.38f : 0.20f);
+                    if (e < targetCoastalDepth)
+                        e = Lerp(e, targetCoastalDepth, blend);
+                }
+
+                // Smoothly sink phantom detached shelf patches far out in deep pelagic ocean
+                if (cd > maxShelfReach && data.CellCrustType[c] == CrustType.Continental && data.CellHotspotIntensity[c] < 0.25f)
+                {
+                    float farT = Clamp01((cd - maxShelfReach) / (float)Math.Max(3, maxShelfReach));
+                    e = Lerp(e, Math.Min(e, -0.46f), farT * 0.72f);
+                    if (e < -0.28f)
+                        data.CellCrustType[c] = CrustType.Oceanic;
+                }
+
+                // Sync CrustType with true shallow shelf bathymetry so CrustType view & micro-islands match actual seas
+                if (cd >= 1 && cd <= 2 && e > -0.22f)
+                    data.CellCrustType[c] = CrustType.Continental;
+
+                data.CellElevation[c] = Math.Min(-0.01f, Math.Max(-1.0f, e));
+            }
+
+            // 2. Single gentle ocean-only bathymetric smoothing pass to remove harsh shelf stair-stepping
+            //    while keeping trenches and mid-ocean ridges crisp
+            var smoothed = new float[numCells];
+            Array.Copy(data.CellElevation, smoothed, numCells);
+            Span<int> neighbors = stackalloc int[64];
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (data.CellIsLand[c]) continue;
+                float cur = data.CellElevation[c];
+                if (cur < -0.74f) continue; // preserve sharp abyssal trenches
+
+                int nc = mesh.GetCellNeighbors(c, neighbors);
+                int lim = Math.Min(nc, neighbors.Length);
+                float sum = cur * 2.0f;
+                float wSum = 2.0f;
+                for (int i = 0; i < lim; i++)
+                {
+                    int nb = neighbors[i];
+                    if (data.CellIsLand[nb]) continue;
+                    sum += data.CellElevation[nb];
+                    wSum += 1.0f;
+                }
+                smoothed[c] = Math.Min(-0.01f, sum / wSum);
+            }
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c])
+                    data.CellElevation[c] = smoothed[c];
             }
         }
 

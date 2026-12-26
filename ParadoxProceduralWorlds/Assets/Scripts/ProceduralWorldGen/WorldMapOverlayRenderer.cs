@@ -339,18 +339,7 @@ public static class WorldMapOverlayRenderer
                 {
                     if (!data.CellIsLand[c])
                     {
-                        float e = data.CellElevation[c];
-                        Color seaCol;
-                        if (data.CellCrustType[c] == CrustType.Continental)
-                        {
-                            float t = Mathf.Clamp01((-e) / 0.25f);
-                            seaCol = Color.Lerp(new Color(0.20f, 0.54f, 0.76f), new Color(0.12f, 0.38f, 0.62f), t);
-                        }
-                        else
-                        {
-                            float t = Mathf.Clamp01((-e - 0.15f) / 0.85f);
-                            seaCol = Color.Lerp(new Color(0.10f, 0.28f, 0.52f), new Color(0.02f, 0.06f, 0.20f), t);
-                        }
+                        Color seaCol = EvaluateOceanBathymetryColor(mesh, data, c, halfW, neighbors, reliefStrength: 0.28f);
                         float seaIce = data.CellModernIce[c];
                         if (seaIce > 0.12f)
                             seaCol = Color.Lerp(seaCol, new Color(0.84f, 0.92f, 0.98f), Mathf.Clamp01((seaIce - 0.12f) / 0.60f));
@@ -377,10 +366,8 @@ public static class WorldMapOverlayRenderer
                 {
                     if (!data.CellIsLand[c])
                     {
-                        float e = data.CellElevation[c];
-                        Color sea = data.CellCrustType[c] == CrustType.Continental
-                            ? new Color(0.15f, 0.36f, 0.56f)
-                            : new Color(0.06f, 0.16f, 0.34f);
+                        Color sea = EvaluateOceanBathymetryColor(mesh, data, c, halfW, neighbors, reliefStrength: 0.18f) * 0.82f;
+                        sea.a = 1f;
                         float seaIce = data.CellModernIce[c];
                         if (seaIce > 0.18f) sea = Color.Lerp(sea, new Color(0.80f, 0.88f, 0.96f), (seaIce - 0.18f) * 0.85f);
                         colors[c] = sea;
@@ -718,22 +705,7 @@ public static class WorldMapOverlayRenderer
                     Color col;
                     if (!data.CellIsLand[c])
                     {
-                        if (data.CellCrustType[c] == CrustType.Continental)
-                        {
-                            float t = Mathf.Clamp01((-e) / 0.25f);
-                            col = Color.Lerp(new Color(0.22f, 0.56f, 0.76f), new Color(0.14f, 0.40f, 0.64f), t);
-                        }
-                        else if (e < -0.72f)
-                        {
-                            // Deep subduction trench abyssal indigo!
-                            float t = Mathf.Clamp01((-e - 0.72f) / 0.28f);
-                            col = Color.Lerp(new Color(0.04f, 0.11f, 0.28f), new Color(0.01f, 0.03f, 0.12f), t);
-                        }
-                        else
-                        {
-                            float t = Mathf.Clamp01((-e - 0.15f) / 0.57f);
-                            col = Color.Lerp(new Color(0.11f, 0.30f, 0.54f), new Color(0.04f, 0.11f, 0.28f), t);
-                        }
+                        col = EvaluateOceanBathymetryColor(mesh, data, c, halfW, neighbors, reliefStrength: 0.35f);
 
                         // Polar Arctic / Antarctic pack ice over freezing oceans
                         float seaIce = data.CellModernIce[c];
@@ -804,6 +776,58 @@ public static class WorldMapOverlayRenderer
         }
 
         return colors;
+    }
+
+    /// <summary>
+    /// Smooth multi-stop oceanographic bathymetry palette driven continuously by actual seafloor depth
+    /// (littoral shallows -> continental shelf -> slope/mid-ocean ridge -> abyssal plain -> hadal trench)
+    /// with subtle underwater relief hillshading and zero harsh binary shelf-color cliff.
+    /// </summary>
+    private static Color EvaluateOceanBathymetryColor(
+        DualMesh mesh, WorldMapData data, int cellId, double halfW, Span<int> neighbors, float reliefStrength)
+    {
+        float depth = Mathf.Clamp01(-data.CellElevation[cellId]);
+        Color col;
+
+        if (depth < 0.08f)
+        {
+            // Littoral coastal shallows & turquoise bays
+            col = Color.Lerp(new Color(0.25f, 0.60f, 0.78f), new Color(0.18f, 0.49f, 0.70f), depth / 0.08f);
+        }
+        else if (depth < 0.24f)
+        {
+            // Continental shelf & shallow banks
+            col = Color.Lerp(new Color(0.18f, 0.49f, 0.70f), new Color(0.11f, 0.34f, 0.57f), (depth - 0.08f) / 0.16f);
+        }
+        else if (depth < 0.48f)
+        {
+            // Continental slope & elevated mid-ocean ridges
+            col = Color.Lerp(new Color(0.11f, 0.34f, 0.57f), new Color(0.07f, 0.20f, 0.43f), (depth - 0.24f) / 0.24f);
+        }
+        else if (depth < 0.76f)
+        {
+            // Deep abyssal plain
+            col = Color.Lerp(new Color(0.07f, 0.20f, 0.43f), new Color(0.035f, 0.10f, 0.27f), (depth - 0.48f) / 0.28f);
+        }
+        else
+        {
+            // Hadal subduction trenches
+            col = Color.Lerp(new Color(0.035f, 0.10f, 0.27f), new Color(0.015f, 0.04f, 0.14f), (depth - 0.76f) / 0.24f);
+        }
+
+        // Subtle coastal shimmer on immediate 1-cell shoreline water (except right on sheer abyssal trenches)
+        if (data.CellCoastDistance[cellId] == 1 && depth < 0.55f)
+        {
+            col = Color.Lerp(col, new Color(0.28f, 0.64f, 0.80f), 0.22f);
+        }
+
+        if (reliefStrength > 0.01f)
+        {
+            float hs = ComputeHillshade(mesh, data, cellId, halfW, neighbors);
+            col *= Mathf.Lerp(1.0f, hs, reliefStrength);
+            col.a = 1f;
+        }
+        return col;
     }
 
     private static float ComputeHillshade(DualMesh mesh, WorldMapData data, int cellId, double halfW, Span<int> neighbors)
