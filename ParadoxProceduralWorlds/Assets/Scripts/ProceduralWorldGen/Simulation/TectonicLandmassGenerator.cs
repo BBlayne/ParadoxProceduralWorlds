@@ -29,6 +29,17 @@ namespace ProceduralWorldGen.Simulation
 
         public static DualMesh.DualMesh BuildMesh(WorldGenerationConfig config, IDelaunayTriangulator triangulator = null)
         {
+            if (config.SphericalGlobe && config.CylindricalWrapX)
+            {
+                Point3D[] sphereSites = SiteDistributor.FibonacciSphere(config.TargetNumCells, config.SiteJitter, config.Seed);
+                return DualMeshBuilder.BuildSpherical(
+                    sphereSites,
+                    config.WorldWidth,
+                    config.WorldHeight,
+                    config.LloydRelaxationIterations,
+                    triangulator);
+            }
+
             Point2D[] sites = GenerateSites(config);
             return DualMeshBuilder.Build(sites, config.ToDualMeshBuildOptions(), triangulator);
         }
@@ -349,26 +360,41 @@ namespace ProceduralWorldGen.Simulation
 
             if (reservePolarPlates)
             {
-                // Initialize the ENTIRE South Pole rim into Plate 0 and ENTIRE North Pole rim into Plate 1 at dist = 0
-                // so both polar caps radiate uniformly across all 360 deg of longitude with zero pole-crossing seams!
-                double southBand = h * 0.022;
-                double northBand = h * 0.978;
-                for (int c = 0; c < numCells; c++)
+                if (mesh.IsSpherical)
                 {
-                    double cy = mesh.CellSites[c].Y;
-                    if (cy <= southBand || (mesh.CellIsBoundary[c] && cy < h * 0.5))
+                    // On a true spherical Fibonacci mesh, seeding the exact pole cells grows 100% isotropic round polar plates!
+                    visited[seedCells[0]] = true;
+                    data.CellPlateId[seedCells[0]] = 0;
+                    plates[0].CellCount++;
+                    heap.Push(seedCells[0], 0, 0f);
+
+                    visited[seedCells[1]] = true;
+                    data.CellPlateId[seedCells[1]] = 1;
+                    plates[1].CellCount++;
+                    heap.Push(seedCells[1], 1, 0f);
+                }
+                else
+                {
+                    // Cylindrical fallback: initialize the full North & South rims at dist = 0
+                    double southBand = h * 0.022;
+                    double northBand = h * 0.978;
+                    for (int c = 0; c < numCells; c++)
                     {
-                        visited[c] = true;
-                        data.CellPlateId[c] = 0;
-                        plates[0].CellCount++;
-                        heap.Push(c, 0, 0f);
-                    }
-                    else if (cy >= northBand || (mesh.CellIsBoundary[c] && cy >= h * 0.5))
-                    {
-                        visited[c] = true;
-                        data.CellPlateId[c] = 1;
-                        plates[1].CellCount++;
-                        heap.Push(c, 1, 0f);
+                        double cy = mesh.CellSites[c].Y;
+                        if (cy <= southBand || (mesh.CellIsBoundary[c] && cy < h * 0.5))
+                        {
+                            visited[c] = true;
+                            data.CellPlateId[c] = 0;
+                            plates[0].CellCount++;
+                            heap.Push(c, 0, 0f);
+                        }
+                        else if (cy >= northBand || (mesh.CellIsBoundary[c] && cy >= h * 0.5))
+                        {
+                            visited[c] = true;
+                            data.CellPlateId[c] = 1;
+                            plates[1].CellCount++;
+                            heap.Push(c, 1, 0f);
+                        }
                     }
                 }
             }
@@ -401,21 +427,27 @@ namespace ProceduralWorldGen.Simulation
                     data.CellPlateId[nb] = plateId;
                     plates[plateId].CellCount++;
 
-                    // Weight Dijkstra steps by true physical spherical arc length (cos(lat)-adjusted East-West)
-                    // so plates grow with isotropic 3D globe proportions instead of pinching at high latitudes!
-                    Point2D pNb = mesh.CellSites[nb];
-                    double dx = pNb.X - pCur.X;
-                    if (mesh.IsCylindrical)
+                    float arcStep;
+                    if (mesh.IsSpherical)
                     {
-                        if (dx > halfW) dx -= w;
-                        else if (dx < -halfW) dx += w;
+                        arcStep = (float)Math.Sqrt(Point3D.DistanceSquared(mesh.CellSites3D[cell], mesh.CellSites3D[nb]));
                     }
-                    double dy = pNb.Y - pCur.Y;
-                    double midLat = (((pCur.Y + pNb.Y) * 0.5) / h - 0.5) * Math.PI;
-                    double cosLat = Math.Max(0.08, Math.Cos(midLat));
-                    double physDx = (dx / w) * 2.0 * cosLat;
-                    double physDy = dy / h;
-                    float arcStep = (float)Math.Sqrt(physDx * physDx + physDy * physDy);
+                    else
+                    {
+                        Point2D pNb = mesh.CellSites[nb];
+                        double dx = pNb.X - pCur.X;
+                        if (mesh.IsCylindrical)
+                        {
+                            if (dx > halfW) dx -= w;
+                            else if (dx < -halfW) dx += w;
+                        }
+                        double dy = pNb.Y - pCur.Y;
+                        double midLat = (((pCur.Y + pNb.Y) * 0.5) / h - 0.5) * Math.PI;
+                        double cosLat = Math.Max(0.08, Math.Cos(midLat));
+                        double physDx = (dx / w) * 2.0 * cosLat;
+                        double physDy = dy / h;
+                        arcStep = (float)Math.Sqrt(physDx * physDx + physDy * physDy);
+                    }
 
                     float stepCost = arcStep * cellNoiseCost[nb] * pScale * (0.88f + (float)(rng.NextDouble() * 0.24));
                     heap.Push(nb, plateId, dist + stepCost);
@@ -1861,14 +1893,18 @@ namespace ProceduralWorldGen.Simulation
 
             for (int s = 1; s < count; s++)
             {
-                Point2D prevPos = mesh.CellSites[seeds[s - 1]];
+                int prevCell = seeds[s - 1];
+                Point2D prevPos = mesh.CellSites[prevCell];
+                Point3D prevPos3 = mesh.IsSpherical ? mesh.CellSites3D[prevCell] : default;
                 double bestScore = -1.0;
                 int bestCandIdx = 0;
 
                 for (int i = 0; i < candidates.Count; i++)
                 {
                     int cell = candidates[i];
-                    double dSq = mesh.DistanceSquared(mesh.CellSites[cell], prevPos);
+                    double dSq = mesh.IsSpherical
+                        ? Point3D.DistanceSquared(mesh.CellSites3D[cell], prevPos3)
+                        : mesh.DistanceSquared(mesh.CellSites[cell], prevPos);
                     if (dSq < minDistSq[i]) minDistSq[i] = dSq;
 
                     double score = minDistSq[i] * (0.85 + rng.NextDouble() * 0.30);

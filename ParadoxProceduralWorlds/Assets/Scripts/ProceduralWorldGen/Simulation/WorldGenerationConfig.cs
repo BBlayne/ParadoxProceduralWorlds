@@ -40,6 +40,8 @@ namespace ProceduralWorldGen.Simulation
         public double WorldHeight;
         public int TargetNumCells;
         public bool CylindricalWrapX;
+        /// <summary>When true (default for worlds), builds a true equal-area Fibonacci-sphere closed DualMesh (Euler V-E+F = 2) with zero polar pinching.</summary>
+        public bool SphericalGlobe;
 
         public SiteLayoutMode SiteLayout;
         public double SiteJitter;
@@ -96,6 +98,7 @@ namespace ProceduralWorldGen.Simulation
                 WorldHeight = height,
                 TargetNumCells = Math.Max(100, targetCells),
                 CylindricalWrapX = true,
+                SphericalGlobe = true,
                 SiteLayout = SiteLayoutMode.JitteredGrid,
                 SiteJitter = 0.75,
                 LloydRelaxationIterations = 1,

@@ -1428,6 +1428,37 @@ public class VectorWorldMapRenderer : MonoBehaviour
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
         Color32 fillColor, Color32 borderColor, float borderPx)
     {
+        if (mode == MapProjectionMode.Globe3D && mesh.IsSpherical)
+        {
+            Span<Point3D> poly3 = stackalloc Point3D[64];
+            int c3 = mesh.GetCellPolygon3D(cellId, poly3);
+            if (c3 < 3 || c3 > poly3.Length) return;
+
+            float fillR = GlobeRadius + GlobeSelectionLift - 0.008f;
+            float strokeR = GlobeRadius + GlobeSelectionLift;
+
+            int centerIdx = verts.Count;
+            verts.Add(mesh.CellSites3D[cellId].ToVector3(fillR));
+            normals.Add(Vector3.zero); uvs.Add(Vector2.zero); cols.Add(fillColor);
+
+            int ringStart = verts.Count;
+            for (int i = 0; i < c3; i++)
+            {
+                verts.Add(poly3[i].ToVector3(fillR));
+                normals.Add(Vector3.zero); uvs.Add(Vector2.zero); cols.Add(fillColor);
+            }
+            for (int i = 0; i < c3; i++)
+            {
+                int i0 = ringStart + i;
+                int i1 = ringStart + ((i + 1) % c3);
+                tris.Add(centerIdx); tris.Add(i1); tris.Add(i0);
+                tris.Add(centerIdx); tris.Add(i0); tris.Add(i1);
+                AppendSphereStroke(verts, normals, uvs, cols, tris,
+                    poly3[i].ToVector3(strokeR), poly3[(i + 1) % c3].ToVector3(strokeR), borderPx, borderColor);
+            }
+            return;
+        }
+
         Span<Point2D> poly = stackalloc Point2D[64];
         int count = mesh.GetCellPolygon(cellId, poly);
         if (count < 3 || count > poly.Length) return;

@@ -137,8 +137,9 @@ public class MapCellDebugHighlight : MonoBehaviour
 
             Vector3 hit = ray.origin + ray.direction * t;
             DualMesh mesh = worldGen.CurrentWorld.DualMesh;
-            Point2D mapPos = MapProjection.SphereToMap(hit.x, hit.y, hit.z, mesh.WorldWidth, mesh.WorldHeight);
-            int cellId = mesh.FindNearestCell(mapPos);
+            int cellId = mesh.IsSpherical
+                ? mesh.FindNearestCell3D(new Point3D(hit.x, hit.y, hit.z))
+                : mesh.FindNearestCell(MapProjection.SphereToMap(hit.x, hit.y, hit.z, mesh.WorldWidth, mesh.WorldHeight));
             if (cellId >= 0)
                 worldGen.SelectCell(cellId);
             return;

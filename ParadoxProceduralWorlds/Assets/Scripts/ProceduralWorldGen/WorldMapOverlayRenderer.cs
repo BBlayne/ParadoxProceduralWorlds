@@ -773,6 +773,22 @@ public static class WorldMapOverlayRenderer
         if (limit <= 0) return 1f;
 
         float slopeLight = 0f;
+        if (mesh.IsSpherical)
+        {
+            Point3D p3 = mesh.CellSites3D[cellId];
+            // Fixed global 3D directional illumination eliminates any polar lighting pinwheel
+            const double sunX = -0.55, sunY = 0.55, sunZ = -0.62;
+            for (int i = 0; i < limit; i++)
+            {
+                int nb = neighbors[i];
+                Point3D q3 = mesh.CellSites3D[nb];
+                double dot = (q3.X - p3.X) * sunX + (q3.Y - p3.Y) * sunY + (q3.Z - p3.Z) * sunZ;
+                float de = data.CellElevation[nb] - e;
+                slopeLight += dot > 0.0 ? -de : de;
+            }
+            return Mathf.Clamp(1.0f + (slopeLight / limit) * 1.45f, 0.76f, 1.24f);
+        }
+
         Point2D p = mesh.CellSites[cellId];
         for (int i = 0; i < limit; i++)
         {

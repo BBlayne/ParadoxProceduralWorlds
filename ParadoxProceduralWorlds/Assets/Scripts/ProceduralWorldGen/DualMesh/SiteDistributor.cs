@@ -10,6 +10,87 @@ namespace ProceduralWorldGen.DualMesh
     public static class SiteDistributor
     {
         /// <summary>
+        /// Generates an equal-area, isotropic Fibonacci Sphere distribution of unit 3D points
+        /// (North = +Y, East = +X, Prime Meridian = -Z) with deterministic tangent-plane jitter.
+        /// Site 0 is pinned at the exact North Pole (0, +1, 0) for exact stereographic Delaunay triangulation.
+        /// Eliminates all polar cell pinching and equirectangular area distortion across the entire globe.
+        /// </summary>
+        public static Point3D[] FibonacciSphere(int targetCount, double jitter, int seed)
+        {
+            if (targetCount < 4) throw new ArgumentOutOfRangeException(nameof(targetCount));
+
+            jitter = Math.Max(0.0, Math.Min(0.85, jitter));
+            var rng = new Random(seed);
+            var points = new Point3D[targetCount];
+
+            // Pin site 0 to exact North Pole so stereographic projection from (0, +1, 0) is exact
+            points[0] = new Point3D(0.0, 1.0, 0.0);
+
+            double goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
+            // Average angular spacing on a unit sphere with N equal-area cells is sqrt(4*pi / N)
+            double avgAngSpacing = Math.Sqrt((4.0 * Math.PI) / targetCount);
+            double maxJitterAngle = avgAngSpacing * 0.26 * jitter;
+
+            int remaining = targetCount - 1;
+            for (int i = 0; i < remaining; i++)
+            {
+                // Distribute smoothly from just below North Pole down to South Pole (leaving room around pole site 0)
+                double frac = (i + 1.15) / (remaining + 0.65);
+                double y = 1.0 - 2.0 * frac;
+                if (y > 0.99995) y = 0.99995;
+                if (y < -0.99995) y = -0.99995;
+
+                double r = Math.Sqrt(Math.Max(0.0, 1.0 - y * y));
+                double lon = (goldenAngle * (i + 1)) % (Math.PI * 2.0);
+
+                // Base sphere coordinates matching MapProjection.MapToSphere (X=East, Y=North, Z=-PrimeMeridian)
+                double sinLon = Math.Sin(lon);
+                double cosLon = Math.Cos(lon);
+                double sx = r * sinLon;
+                double sy = y;
+                double sz = -r * cosLon;
+
+                if (maxJitterAngle > 0.0)
+                {
+                    // Orthonormal tangent vectors (East, North) at (sx, sy, sz)
+                    double ex = cosLon;
+                    double ez = sinLon;
+                    double ux = -sy * sinLon;
+                    double uy = r;
+                    double uz = sy * cosLon;
+
+                    double jE = (rng.NextDouble() - 0.5) * 2.0 * maxJitterAngle;
+                    double jN = (rng.NextDouble() - 0.5) * 2.0 * maxJitterAngle;
+
+                    double jx = sx + ex * jE + ux * jN;
+                    double jy = sy + uy * jN;
+                    double jz = sz + ez * jE + uz * jN;
+
+                    double len = Math.Sqrt(jx * jx + jy * jy + jz * jz);
+                    if (len > 1e-12)
+                    {
+                        sx = jx / len;
+                        sy = jy / len;
+                        sz = jz / len;
+                    }
+                    // Keep strictly away from the North Pole projection point (0, +1, 0)
+                    if (sy > 0.99995)
+                    {
+                        sy = 0.99995;
+                        double rr = Math.Sqrt(1.0 - sy * sy);
+                        double hLen = Math.Sqrt(sx * sx + sz * sz);
+                        if (hLen > 1e-12) { sx = sx / hLen * rr; sz = sz / hLen * rr; }
+                        else { sx = rr; sz = 0.0; }
+                    }
+                }
+
+                points[i + 1] = new Point3D(sx, sy, sz);
+            }
+
+            return points;
+        }
+
+        /// <summary>
         /// Generates a fast, evenly spaced jittered grid (Mapgen4-style).
         /// Naturally avoids skinny triangles and needs 0-1 relaxation passes even at 50k+ sites.
         /// </summary>

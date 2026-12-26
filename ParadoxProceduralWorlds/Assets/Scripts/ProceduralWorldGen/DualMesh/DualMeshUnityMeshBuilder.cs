@@ -86,19 +86,39 @@ namespace ProceduralWorldGen.DualMesh
 
             Span<Point2D> poly = stackalloc Point2D[64];
             Span<Point2D> projPoly = stackalloc Point2D[64];
+            Span<Point3D> poly3 = stackalloc Point3D[64];
             double w = mesh.WorldWidth;
             double h = mesh.WorldHeight;
 
             for (int c = 0; c < numCells; c++)
             {
+                int tx = c % texW;
+                int ty = c / texW;
+                Vector2 uv = new Vector2((tx + 0.5f) / texW, (ty + 0.5f) / texH);
+
+                // Fast exact 3D spherical path for Globe3D on true spherical DualMesh (zero lon/lat round-trip, zero polar pinching!)
+                if (projection == MapProjectionMode.Globe3D && mesh.IsSpherical)
+                {
+                    int c3 = mesh.GetCellPolygon3D(c, poly3);
+                    if (c3 >= 3 && c3 <= poly3.Length)
+                    {
+                        AppendExactSphereCellFan(mesh.CellSites3D[c], poly3, c3, globeRadius, uv, vertices, uvs, indices);
+                    }
+                    continue;
+                }
+
                 int count = mesh.GetCellPolygon(c, poly);
                 bool isGlobePolarBoundary = projection == MapProjectionMode.Globe3D && mesh.IsCylindrical && mesh.CellIsBoundary[c];
                 if (count > poly.Length || (isGlobePolarBoundary ? count < 2 : count < 3))
                     continue;
 
-                int tx = c % texW;
-                int ty = c / texW;
-                Vector2 uv = new Vector2((tx + 0.5f) / texW, (ty + 0.5f) / texH);
+                // In 2D projections of a spherical mesh, the 1-2 cells straddling the exact North/South Pole
+                // wrap 360° in longitude; render them as clean top/bottom polar strips rather than stretched fans!
+                if (mesh.IsSpherical && projection != MapProjectionMode.Globe3D && IsPoleContainingCell(mesh, c, poly, count))
+                {
+                    AppendSphericalPoleStrip2D(mesh, c, poly, count, projection, z, uv, vertices, uvs, indices);
+                    continue;
+                }
 
                 if (projection == MapProjectionMode.Equirectangular)
                 {
@@ -223,6 +243,122 @@ namespace ProceduralWorldGen.DualMesh
             unityMesh.RecalculateNormals();
             unityMesh.RecalculateBounds();
             return unityMesh;
+        }
+
+        /// <summary>
+        /// Renders a cell of a true spherical <see cref="DualMesh"/> directly from its exact 3D unit-sphere
+        /// site center and Voronoi vertices (1:1 equal-area geodesic polygons over the entire globe including both poles!).
+        /// </summary>
+        private static void AppendExactSphereCellFan(
+            Point3D site3D,
+            Span<Point3D> poly3,
+            int count,
+            float radius,
+            Vector2 uv,
+            List<Vector3> vertices,
+            List<Vector2> uvs,
+            List<int> indices)
+        {
+            int centerIdx = vertices.Count;
+            vertices.Add(site3D.ToVector3(radius));
+            uvs.Add(uv);
+
+            int ringStart = vertices.Count;
+            for (int i = 0; i < count; i++)
+            {
+                vertices.Add(poly3[i].ToVector3(radius));
+                uvs.Add(uv);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                int i0 = ringStart + i;
+                int i1 = ringStart + ((i + 1) % count);
+                AddOutwardSphereTriangle(centerIdx, i1, i0, vertices, indices);
+            }
+        }
+
+        private static bool IsPoleContainingCell(DualMesh mesh, int cellId, Span<Point2D> poly, int count)
+        {
+            if (Math.Abs(mesh.CellSites3D[cellId].Y) < 0.97)
+                return false;
+
+            // Check if polygon vertices wrap all 360° around the pole (total signed lon delta ~ ±2π)
+            double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                if (poly[i].X < minX) minX = poly[i].X;
+                if (poly[i].X > maxX) maxX = poly[i].X;
+            }
+            return (maxX - minX) > mesh.WorldWidth * 0.45;
+        }
+
+        /// <summary>
+        /// Renders the 1 North-Pole cell and 1 South-Pole cell of a spherical DualMesh cleanly as a
+        /// top/bottom polar strip in 2D projections (Equirectangular / Equal Earth / Goode Homolosine).
+        /// </summary>
+        private static void AppendSphericalPoleStrip2D(
+            DualMesh mesh, int cellId, Span<Point2D> poly, int count,
+            MapProjectionMode projection, float z, Vector2 uv,
+            List<Vector3> vertices, List<Vector2> uvs, List<int> indices)
+        {
+            double w = mesh.WorldWidth;
+            double h = mesh.WorldHeight;
+            double yPole = mesh.CellSites3D[cellId].Y >= 0.0 ? h : 0.0;
+
+            // Wrap every vertex cleanly into [0, w] and sort ascending in longitude
+            Span<Point2D> sorted = stackalloc Point2D[64];
+            int n = Math.Min(count, 60);
+            for (int i = 0; i < n; i++)
+            {
+                double x = poly[i].X % w;
+                if (x < 0.0) x += w;
+                sorted[i] = new Point2D(x, poly[i].Y);
+            }
+            for (int i = 1; i < n; i++)
+            {
+                Point2D key = sorted[i];
+                int j = i - 1;
+                while (j >= 0 && sorted[j].X > key.X)
+                {
+                    sorted[j + 1] = sorted[j];
+                    j--;
+                }
+                sorted[j + 1] = key;
+            }
+
+            // Add seamless endpoints at x = 0 and x = w interpolated across the antimeridian
+            double yEdge = 0.5 * (sorted[0].Y + sorted[n - 1].Y);
+            Span<Point2D> strip = stackalloc Point2D[64];
+            strip[0] = new Point2D(0.0, yEdge);
+            for (int i = 0; i < n; i++) strip[i + 1] = sorted[i];
+            strip[n + 1] = new Point2D(w, yEdge);
+            int total = n + 2;
+
+            for (int i = 0; i < total - 1; i++)
+            {
+                Point2D a = strip[i];
+                Point2D b = strip[i + 1];
+                if (projection == MapProjectionMode.GoodeHomolosine &&
+                    MapProjection.GetGoodeLobe(a.X, a.Y, w, h) != MapProjection.GetGoodeLobe(b.X, b.Y, w, h))
+                    continue;
+
+                Point2D pA = MapProjection.Forward2D(a.X, a.Y, w, h, projection);
+                Point2D pB = MapProjection.Forward2D(b.X, b.Y, w, h, projection);
+                Point2D pAPole = MapProjection.Forward2D(a.X, yPole, w, h, projection);
+                Point2D pBPole = MapProjection.Forward2D(b.X, yPole, w, h, projection);
+
+                Span<Point2D> quad = stackalloc Point2D[4];
+                if (yPole > h * 0.5)
+                {
+                    quad[0] = pA; quad[1] = pB; quad[2] = pBPole; quad[3] = pAPole;
+                }
+                else
+                {
+                    quad[0] = pAPole; quad[1] = pBPole; quad[2] = pB; quad[3] = pA;
+                }
+                AppendPolygonFan(quad, 4, 0.0, z, uv, vertices, uvs, indices);
+            }
         }
 
         /// <summary>

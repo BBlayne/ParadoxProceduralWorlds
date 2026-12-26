@@ -71,4 +71,72 @@ namespace ProceduralWorldGen.DualMesh
         public static Point2D FromVector3(Vector3 v) => new Point2D(v.x, v.y);
 #endif
     }
+
+    /// <summary>
+    /// Engine-agnostic, blittable 3D double-precision point/unit vector used by true spherical dual meshes
+    /// (North = +Y, East = +X, Prime Meridian = -Z).
+    /// </summary>
+    public readonly struct Point3D : IEquatable<Point3D>
+    {
+        public readonly double X;
+        public readonly double Y;
+        public readonly double Z;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Point3D(double x, double y, double z)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Point3D operator +(Point3D a, Point3D b) => new Point3D(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Point3D operator -(Point3D a, Point3D b) => new Point3D(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Point3D operator *(Point3D a, double s) => new Point3D(a.X * s, a.Y * s, a.Z * s);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double Dot(Point3D a, Point3D b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double DistanceSquared(Point3D a, Point3D b)
+        {
+            double dx = a.X - b.X;
+            double dy = a.Y - b.Y;
+            double dz = a.Z - b.Z;
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Point3D Normalized()
+        {
+            double len = Math.Sqrt(X * X + Y * Y + Z * Z);
+            if (len < 1e-12) return new Point3D(0.0, 1.0, 0.0);
+            double inv = 1.0 / len;
+            return new Point3D(X * inv, Y * inv, Z * inv);
+        }
+
+        public bool Equals(Point3D other) => X.Equals(other.X) && Y.Equals(other.Y) && Z.Equals(other.Z);
+        public override bool Equals(object obj) => obj is Point3D other && Equals(other);
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int h = X.GetHashCode();
+                h = (h * 397) ^ Y.GetHashCode();
+                return (h * 397) ^ Z.GetHashCode();
+            }
+        }
+
+        public override string ToString() => $"({X:F4}, {Y:F4}, {Z:F4})";
+
+#if UNITY_5_3_OR_NEWER
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Vector3 ToVector3(float scale = 1f) => new Vector3((float)(X * scale), (float)(Y * scale), (float)(Z * scale));
+#endif
+    }
 }

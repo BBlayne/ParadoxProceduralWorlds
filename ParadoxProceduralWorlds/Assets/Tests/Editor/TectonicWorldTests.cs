@@ -458,59 +458,57 @@ namespace ProceduralWorldGen.DualMesh.Tests
         }
 
         [Test]
-        public void Globe3D_PolarBoundaryClosure_ProducesWatertightSphereAreaWithoutCrimping()
+        public void Globe3D_SphericalFibonacciDualMesh_ProducesExactWatertightEqualAreaSphere()
         {
             var config = WorldGenerationConfig.FromPreset(WorldPreset.EarthLike, seed: 42, targetCells: 10000);
             DualMesh mesh = TectonicLandmassGenerator.BuildMesh(config, new DelaunatorTriangulator());
 
+            Assert.That(mesh.IsSpherical, Is.True, "Expected true spherical Fibonacci dual mesh.");
+            Assert.That(mesh.NumCells - mesh.NumEdges + mesh.NumTriangles, Is.EqualTo(2), "Closed sphere must satisfy Euler V - E + F = 2.");
+
+            // Zero open boundary half-edges and zero boundary cells anywhere on the closed sphere
+            for (int e = 0; e < mesh.NumHalfEdges; e++)
+                Assert.That(mesh.HalfEdges[e], Is.GreaterThanOrEqualTo(0), "Spherical dual mesh must have zero open boundary edges.");
+
+            // Exact North Pole cell (0) must be a normal compact 5-7 sided polygon, NOT 300+ pinched wedges!
+            Span<Point3D> poly3 = stackalloc Point3D[64];
+            int northPoleSides = mesh.GetCellPolygon3D(0, poly3);
+            Assert.That(northPoleSides, Is.GreaterThanOrEqualTo(4));
+            Assert.That(northPoleSides, Is.LessThanOrEqualTo(9));
+
             const double r = 12.0;
             double totalArea = 0.0;
-            int polarCellsClosed = 0;
-            int polarCount2Cells = 0;
-            Span<Point2D> poly = stackalloc Point2D[64];
+            double minCellArea = double.PositiveInfinity, maxCellArea = 0.0;
 
             for (int c = 0; c < mesh.NumCells; c++)
             {
-                int count = mesh.GetCellPolygon(c, poly);
-                if (count > poly.Length) continue;
+                int count = mesh.GetCellPolygon3D(c, poly3);
+                Assert.That(count, Is.GreaterThanOrEqualTo(3));
+                Point3D center = mesh.CellSites3D[c] * r;
+                double cellArea = 0.0;
 
-                if (mesh.CellIsBoundary[c])
+                for (int i = 0; i < count; i++)
                 {
-                    if (count < 2) continue;
-                    polarCellsClosed++;
-                    if (count == 2) polarCount2Cells++;
+                    Point3D a = poly3[i] * r;
+                    Point3D b = poly3[(i + 1) % count] * r;
+                    cellArea += TriArea3D(center.X, center.Y, center.Z, a.X, a.Y, a.Z, b.X, b.Y, b.Z);
+                }
 
-                    double py = mesh.CellSites[c].Y > mesh.WorldHeight * 0.5 ? r : -r;
-                    for (int i = 0; i < count - 1; i++)
-                    {
-                        MapProjection.MapToSphere(poly[i].X, poly[i].Y, mesh.WorldWidth, mesh.WorldHeight, r, out double ax, out double ay, out double az);
-                        MapProjection.MapToSphere(poly[i + 1].X, poly[i + 1].Y, mesh.WorldWidth, mesh.WorldHeight, r, out double bx, out double by, out double bz);
-                        totalArea += TriArea3D(0.0, py, 0.0, ax, ay, az, bx, by, bz);
-                    }
-                }
-                else
-                {
-                    if (count < 3) continue;
-                    MapProjection.MapToSphere(mesh.CellSites[c].X, mesh.CellSites[c].Y, mesh.WorldWidth, mesh.WorldHeight, r, out double cx, out double cy, out double cz);
-                    for (int i = 0; i < count; i++)
-                    {
-                        Point2D p0 = poly[i];
-                        Point2D p1 = poly[(i + 1) % count];
-                        MapProjection.MapToSphere(p0.X, p0.Y, mesh.WorldWidth, mesh.WorldHeight, r, out double ax, out double ay, out double az);
-                        MapProjection.MapToSphere(p1.X, p1.Y, mesh.WorldWidth, mesh.WorldHeight, r, out double bx, out double by, out double bz);
-                        totalArea += TriArea3D(cx, cy, cz, ax, ay, az, bx, by, bz);
-                    }
-                }
+                totalArea += cellArea;
+                if (cellArea < minCellArea) minCellArea = cellArea;
+                if (cellArea > maxCellArea) maxCellArea = cellArea;
             }
 
             double exactSphereArea = 4.0 * Math.PI * r * r;
             double ratio = totalArea / exactSphereArea;
-            Assert.That(polarCellsClosed, Is.GreaterThan(100), "Expected North & South polar rim cells to be cleanly closed.");
             Assert.That(ratio, Is.GreaterThan(0.995), $"Expected watertight sphere surface area (~1.000), got {ratio:F5}");
             Assert.That(ratio, Is.LessThan(1.005), $"Expected watertight sphere surface area (~1.000), got {ratio:F5}");
+            // Equal-area check: max/min cell area stays well-behaved (equirectangular grid had >100x polar distortion!)
+            Assert.That(maxCellArea / minCellArea, Is.LessThan(8.0), "Expected near-equal-area cells across entire globe.");
+
             TestContext.WriteLine(
-                $"[Globe3D Poles] ClosedPolarCells={polarCellsClosed} (count2={polarCount2Cells}), " +
-                $"Area={totalArea:F2} / Exact={exactSphereArea:F2} (ratio={ratio:F5})");
+                $"[Spherical DualMesh 10k] Euler=2, NorthPoleSides={northPoleSides}, " +
+                $"Area={totalArea:F2}/{exactSphereArea:F2} ({ratio:F5}), CellAreaRatio(max/min)={maxCellArea / minCellArea:F2}x");
         }
 
         [Test]
@@ -545,8 +543,8 @@ namespace ProceduralWorldGen.DualMesh.Tests
                     polarBoundaryEdges++;
             }
 
-            Assert.That(southCapCells, Is.GreaterThan(50));
-            Assert.That(northCapCells, Is.GreaterThan(50));
+            Assert.That(southCapCells, Is.GreaterThan(10));
+            Assert.That(northCapCells, Is.GreaterThan(10));
             Assert.That(polarBoundaryEdges, Is.EqualTo(0), "No plate boundaries should pinch into either geographic pole.");
             TestContext.WriteLine(
                 $"[Polar Plates 10k] SouthPlate#0={data.Plates[0].CellCount} cells ({southCapCells} cap), " +
@@ -577,7 +575,8 @@ namespace ProceduralWorldGen.DualMesh.Tests
                 WorldMapData data = TectonicLandmassGenerator.GenerateWorld(config);
                 sw.Stop();
 
-                Assert.That(data.Mesh.NumCells - data.Mesh.NumEdges + data.Mesh.NumTriangles, Is.EqualTo(0));
+                int expectedEuler = data.Mesh.IsSpherical ? 2 : 0;
+                Assert.That(data.Mesh.NumCells - data.Mesh.NumEdges + data.Mesh.NumTriangles, Is.EqualTo(expectedEuler));
                 TestContext.WriteLine(
                     $"[Full World EarthLike] {data.NumCells,6} cells | {data.NumPlates,2} plates | " +
                     $"Land={data.ComputeActualLandFraction() * 100f:F1}% | Cont={data.NumContinents}, MajIsl={data.NumMajorIslands}, " +

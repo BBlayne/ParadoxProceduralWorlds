@@ -23,13 +23,19 @@ namespace ProceduralWorldGen.DualMesh
         /// <summary>World bounds height.</summary>
         public double WorldHeight { get; }
 
-        /// <summary>True when the East/West edges are topologically welded into a cylinder.</summary>
+        /// <summary>True when the East/West edges are topologically welded into a cylinder (or closed sphere).</summary>
         public bool IsCylindrical { get; }
 
-        /// <summary>Site (Delaunay vertex / Voronoi cell generator) positions, length = NumCells.</summary>
+        /// <summary>True when the dual mesh has closed spherical topology (V - E + F = 2) with exact 3D unit-sphere coordinates.</summary>
+        public bool IsSpherical { get; }
+
+        /// <summary>Site (Delaunay vertex / Voronoi cell generator) positions in canonical 2D map space, length = NumCells.</summary>
         public Point2D[] CellSites { get; }
 
-        /// <summary>True if a cell touches an open boundary (planar hull or North/South cylinder rim).</summary>
+        /// <summary>Exact unit-sphere 3D cell sites when <see cref="IsSpherical"/> is true; null otherwise.</summary>
+        public Point3D[] CellSites3D { get; }
+
+        /// <summary>True if a cell touches an open boundary (planar hull or North/South cylinder rim). Always false when spherical.</summary>
         public bool[] CellIsBoundary { get; }
 
         /// <summary>
@@ -39,8 +45,11 @@ namespace ProceduralWorldGen.DualMesh
         /// </summary>
         public int[] CellFirstHalfEdge { get; }
 
-        /// <summary>Barycentric dual vertices (centroid of each Delaunay triangle), length = NumTriangles.</summary>
+        /// <summary>Barycentric dual vertices (centroid of each Delaunay triangle) in 2D map space, length = NumTriangles.</summary>
         public Point2D[] TriangleCentroids { get; }
+
+        /// <summary>Exact unit-sphere 3D triangle centroids when <see cref="IsSpherical"/> is true; null otherwise.</summary>
+        public Point3D[] TriangleCentroids3D { get; }
 
         /// <summary>True if a triangle has at least one open boundary half-edge.</summary>
         public bool[] TriangleIsBoundary { get; }
@@ -82,16 +91,21 @@ namespace ProceduralWorldGen.DualMesh
             int[] triangles,
             int[] halfEdges,
             sbyte[] halfEdgeWrapX,
-            Point2D[] triangleCentroids)
+            Point2D[] triangleCentroids,
+            Point3D[] cellSites3D = null,
+            Point3D[] triangleCentroids3D = null)
         {
             WorldWidth = worldWidth;
             WorldHeight = worldHeight;
             IsCylindrical = isCylindrical;
+            IsSpherical = cellSites3D != null && triangleCentroids3D != null;
             CellSites = cellSites;
+            CellSites3D = cellSites3D;
             Triangles = triangles;
             HalfEdges = halfEdges;
             HalfEdgeWrapX = halfEdgeWrapX;
             TriangleCentroids = triangleCentroids;
+            TriangleCentroids3D = triangleCentroids3D;
 
             int numCells = cellSites.Length;
             int numHalfEdges = triangles.Length;
@@ -433,6 +447,34 @@ namespace ProceduralWorldGen.DualMesh
         }
 
         /// <summary>
+        /// Writes the ordered CCW unit-sphere 3D Voronoi polygon vertices of <paramref name="cellId"/>.
+        /// Only valid when <see cref="IsSpherical"/> is true.
+        /// </summary>
+        public int GetCellPolygon3D(int cellId, Span<Point3D> outVertices)
+        {
+            if (!IsSpherical) return 0;
+            int start = CellFirstHalfEdge[cellId];
+            if (start == -1) return 0;
+
+            int count = 0;
+            int e = start;
+            int guard = 0;
+            do
+            {
+                if (count < outVertices.Length)
+                    outVertices[count] = TriangleCentroids3D[e / 3];
+                count++;
+
+                int prev = PrevHalfEdge(e);
+                e = HalfEdges[prev];
+                if (e == -1) break;
+                if (++guard > 256) break;
+            } while (e != start);
+
+            return count;
+        }
+
+        /// <summary>
         /// Computes the signed area of a closed cell's Voronoi polygon (positive for CCW).
         /// Returns 0 for cells with fewer than 3 dual vertices.
         /// </summary>
@@ -472,6 +514,7 @@ namespace ProceduralWorldGen.DualMesh
         /// <summary>
         /// Finds the cell whose site is nearest to <paramref name="query"/> using an O(1) uniform-grid seed
         /// followed by a greedy walk on the Delaunay graph (which is exact for Delaunay triangulations).
+        /// For spherical meshes, performs an exact 3D great-circle dot-product walk across both poles and seams.
         /// </summary>
         public int FindNearestCell(Point2D query, int startCell = -1)
         {
@@ -482,6 +525,13 @@ namespace ProceduralWorldGen.DualMesh
                 double wx = query.X % WorldWidth;
                 if (wx < 0.0) wx += WorldWidth;
                 query = new Point2D(wx, query.Y);
+            }
+
+            if (IsSpherical)
+            {
+                MapProjection.MapToSphere(query.X, query.Y, WorldWidth, WorldHeight, 1.0, out double sx, out double sy, out double sz);
+                int seed = (startCell >= 0 && startCell < NumCells) ? startCell : LookupGridSeed(query);
+                return FindNearestCell3D(new Point3D(sx, sy, sz), seed);
             }
 
             int current = startCell;
@@ -506,6 +556,56 @@ namespace ProceduralWorldGen.DualMesh
                     if (dSq < bestDistSq)
                     {
                         bestDistSq = dSq;
+                        nextBest = nb;
+                    }
+                }
+
+                if (nextBest == -1)
+                    break;
+
+                current = nextBest;
+            }
+
+            return current;
+        }
+
+        /// <summary>
+        /// Exact 3D spherical nearest-cell lookup by maximizing dot product with unit vector <paramref name="unitDir"/>.
+        /// </summary>
+        public int FindNearestCell3D(Point3D unitDir, int startCell = -1)
+        {
+            if (NumCells == 0) return -1;
+            Point3D q = unitDir.Normalized();
+
+            if (!IsSpherical)
+            {
+                Point2D mapPt = MapProjection.SphereToMap(q.X, q.Y, q.Z, WorldWidth, WorldHeight);
+                return FindNearestCell(mapPt, startCell);
+            }
+
+            int current = startCell;
+            if (current < 0 || current >= NumCells)
+            {
+                Point2D mapPt = MapProjection.SphereToMap(q.X, q.Y, q.Z, WorldWidth, WorldHeight);
+                current = LookupGridSeed(mapPt);
+            }
+
+            double bestDot = Point3D.Dot(CellSites3D[current], q);
+            Span<int> neighbors = stackalloc int[64];
+
+            for (int step = 0; step < NumCells; step++)
+            {
+                int nCount = GetCellNeighbors(current, neighbors);
+                int limit = Math.Min(nCount, neighbors.Length);
+                int nextBest = -1;
+
+                for (int i = 0; i < limit; i++)
+                {
+                    int nb = neighbors[i];
+                    double d = Point3D.Dot(CellSites3D[nb], q);
+                    if (d > bestDot)
+                    {
+                        bestDot = d;
                         nextBest = nb;
                     }
                 }
