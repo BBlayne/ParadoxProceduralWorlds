@@ -33,6 +33,7 @@ public struct MapOverlayOptions
     public bool ShowCoastlines;
     public bool ShowMicroIslands;
     public bool ShowRivers;
+    public bool ShowMinorRivers;
     public bool ShowStraits;
     public bool ShowPoliticalBorders;
     public bool ShowMapLabels;
@@ -54,6 +55,7 @@ public struct MapOverlayOptions
         ShowCoastlines = true,
         ShowMicroIslands = true,
         ShowRivers = true,
+        ShowMinorRivers = true,
         ShowStraits = true,
         ShowPoliticalBorders = false,
         ShowMapLabels = true,
@@ -186,6 +188,7 @@ public static class WorldMapOverlayRenderer
             case BiomeType.TropicalDryForest: return new Color32(106, 148, 62, 255);
             case BiomeType.TropicalRainforest: return new Color32(26, 108, 46, 255);
             case BiomeType.AlpineMountain: return new Color32(146, 138, 132, 255);
+            case BiomeType.Wetland: return new Color32(52, 124, 96, 255);
             default: return new Color32(128, 128, 128, 255);
         }
     }
@@ -728,6 +731,11 @@ public static class WorldMapOverlayRenderer
                             col = Color.Lerp(new Color(0.50f, 0.38f, 0.28f), new Color(0.62f, 0.58f, 0.56f), (e - 0.62f) / 0.20f);
                         else
                             col = Color.Lerp(new Color(0.62f, 0.58f, 0.56f), new Color(0.96f, 0.97f, 0.99f), Mathf.Clamp01((e - 0.82f) / 0.18f));
+
+                        // Emergent delta & floodplain wetlands add a subtle lush marshland tint in Terrain Relief
+                        float wet = data.CellWetlandIntensity != null ? data.CellWetlandIntensity[c] : 0f;
+                        if (wet > 0.48f)
+                            col = Color.Lerp(col, new Color(0.18f, 0.46f, 0.36f), Mathf.Clamp01((wet - 0.48f) / 0.42f) * 0.65f);
 
                         // Present-day ice caps & alpine glaciers blend cleanly onto terrain relief
                         float modernIce = data.CellModernIce[c];

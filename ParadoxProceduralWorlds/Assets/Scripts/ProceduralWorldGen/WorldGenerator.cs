@@ -742,7 +742,7 @@ public partial class WorldGenerator : MonoBehaviour
 			}
 		}
 
-		sb.AppendLine($"Geography   : Land={data.ComputeActualLandFraction() * 100f:F1}% | Continents={data.NumContinents} | MajIslands={data.NumMajorIslands} | SmallIslands={data.NumSmallIslands} | MicroIslands={data.NumMicroIslands:N0} | Lakes={data.NumLakes} | Rivers={data.NumRiverEdges:N0} edges | Watersheds={data.NumWatersheds:N0}");
+		sb.AppendLine($"Geography   : Land={data.ComputeActualLandFraction() * 100f:F1}% | Continents={data.NumContinents} | MajIslands={data.NumMajorIslands} | SmallIslands={data.NumSmallIslands} | MicroIslands={data.NumMicroIslands:N0} | Lakes={data.NumLakes} | Rivers={data.NumMajorRiverEdges:N0} major + {data.NumMinorRiverEdges:N0} minor | Deltas={data.NumDeltaMouths} | Wetlands={data.NumWetlandCells:N0} | Watersheds={data.NumWatersheds:N0}");
 		sb.AppendLine($"Geology     : Craters={data.NumImpactCraters} | Volcanoes={data.NumVolcanoes} | Deposits={data.NumResourceDeposits}");
 		sb.AppendLine($"Political   : Provinces={data.NumLandProvinces} land + {data.NumSeaZones} sea | States={data.NumStates} | Regions={data.NumRegions} | Realms={data.NumRealms} | Straits={data.NumStraits}");
 		sb.AppendLine($"Plate Stats : Tiers(Maj/Min/Mic)={majorP}/{minorP}/{microP} | SizeRange={minPlate}..{maxPlate} ({(minPlate > 0 ? (float)maxPlate / minPlate : 0f):F1}x)");
@@ -767,7 +767,7 @@ public partial class WorldGenerator : MonoBehaviour
 
 		sb.Append($"Biomes (%L) : ");
 		bool first = true;
-		for (int b = 1; b <= (int)BiomeType.AlpineMountain; b++)
+		for (int b = 1; b <= (int)BiomeType.Wetland; b++)
 		{
 			if (biomeCounts[b] <= 0) continue;
 			if (!first) sb.Append(", ");

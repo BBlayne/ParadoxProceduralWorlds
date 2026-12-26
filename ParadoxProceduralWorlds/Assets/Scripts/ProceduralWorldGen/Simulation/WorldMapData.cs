@@ -41,7 +41,8 @@ namespace ProceduralWorldGen.Simulation
         Savanna = 11,
         TropicalDryForest = 12,
         TropicalRainforest = 13,
-        AlpineMountain = 14
+        AlpineMountain = 14,
+        Wetland = 15
     }
 
     public enum WorldGenerationStage
@@ -340,6 +341,10 @@ namespace ProceduralWorldGen.Simulation
         public int NumLakes { get; internal set; }
         public int NumWatersheds { get; internal set; }
         public int NumRiverEdges { get; internal set; }
+        public int NumMajorRiverEdges { get; internal set; }
+        public int NumMinorRiverEdges { get; internal set; }
+        public int NumDeltaMouths { get; internal set; }
+        public int NumWetlandCells { get; internal set; }
         public int NumLandProvinces { get; internal set; }
         public int NumSeaZones { get; internal set; }
         public float MaxRiverFlux { get; internal set; }
@@ -395,6 +400,8 @@ namespace ProceduralWorldGen.Simulation
         public int[] CellFlowDownstream { get; }
         public int[] CellWatershedId { get; }
         public byte[] CellBiomeId { get; }
+        /// <summary>Emergent marsh / swamp / river-delta wetland saturation (0..1) on flat wet floodplains &amp; deltas.</summary>
+        public float[] CellWetlandIntensity { get; }
 
         // Per-edge layers (length = Mesh.NumEdges)
         public PlateBoundaryType[] EdgePlateBoundary { get; }
@@ -404,6 +411,8 @@ namespace ProceduralWorldGen.Simulation
         public bool[] EdgeIsAncientSuture { get; }
         public bool[] EdgeIsCoastline { get; }
         public float[] EdgeRiverFlux { get; }
+        /// <summary>Strahler stream order per edge: 0=none, 1=headwater creek, 2=minor tributary, 3=regional river, 4-5+=major/continental river.</summary>
+        public byte[] EdgeRiverOrder { get; }
 
         // Per-triangle / Voronoi-vertex layers (length = Mesh.NumTriangles)
         public float[] TriangleElevation { get; }
@@ -485,6 +494,7 @@ namespace ProceduralWorldGen.Simulation
             CellFlowDownstream = new int[numCells];
             CellWatershedId = new int[numCells];
             CellBiomeId = new byte[numCells];
+            CellWetlandIntensity = new float[numCells];
 
             EdgePlateBoundary = new PlateBoundaryType[numEdges];
             EdgeBoundaryStress = new float[numEdges];
@@ -492,6 +502,7 @@ namespace ProceduralWorldGen.Simulation
             EdgeIsAncientSuture = new bool[numEdges];
             EdgeIsCoastline = new bool[numEdges];
             EdgeRiverFlux = new float[numEdges];
+            EdgeRiverOrder = new byte[numEdges];
 
             TriangleElevation = new float[numTris];
 

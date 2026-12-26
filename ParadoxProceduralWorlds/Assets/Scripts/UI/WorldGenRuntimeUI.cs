@@ -66,6 +66,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
     private Toggle _toggleCoastlines;
     private Toggle _toggleMicroIslands;
     private Toggle _toggleRivers;
+    private Toggle _toggleMinorRivers;
     private Toggle _toggleStraits;
     private Toggle _togglePoliticalBorders;
     private Toggle _toggleMapLabels;
@@ -402,7 +403,8 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _togglePolarDebug = CreateToggle(_settingsBody.transform, "Polar Debug (Inspect Polar Cells)", false, OnPolarDisplayToggleChanged);
         _toggleCoastlines = CreateToggle(_settingsBody.transform, "Fractal Coastline Ink", true, OnOverlayToggleChanged);
         _toggleMicroIslands = CreateToggle(_settingsBody.transform, "Sub-Cell Archipelagos & Skerries", true, OnOverlayToggleChanged);
-        _toggleRivers = CreateToggle(_settingsBody.transform, "Winding Rivers & Drainage Network", true, OnOverlayToggleChanged);
+        _toggleRivers = CreateToggle(_settingsBody.transform, "Winding Rivers & Deltas", true, OnOverlayToggleChanged);
+        _toggleMinorRivers = CreateToggle(_settingsBody.transform, "Zoom-LOD Tributary Creeks", true, OnOverlayToggleChanged);
         _toggleStraits = CreateToggle(_settingsBody.transform, "Strategic Maritime Straits", true, OnOverlayToggleChanged);
         _togglePoliticalBorders = CreateToggle(_settingsBody.transform, "Political & Province Borders + Capitals", false, OnOverlayToggleChanged);
         _toggleMapLabels = CreateToggle(_settingsBody.transform, "Atlas Map Labels (Zoom-Responsive)", true, OnOverlayToggleChanged);
@@ -550,12 +552,17 @@ public class WorldGenRuntimeUI : MonoBehaviour
         int strongestEdgeId = -1;
         bool hasAncientSuture = false;
         float maxAdjacentRiverFlux = 0f;
+        byte maxAdjacentRiverOrder = 0;
 
         for (int i = 0; i < edgeLim; i++)
         {
             int eId = cellEdges[i];
             if (data.EdgeIsAncientSuture[eId]) hasAncientSuture = true;
-            if (data.EdgeRiverFlux[eId] > maxAdjacentRiverFlux) maxAdjacentRiverFlux = data.EdgeRiverFlux[eId];
+            if (data.EdgeRiverFlux[eId] > maxAdjacentRiverFlux)
+            {
+                maxAdjacentRiverFlux = data.EdgeRiverFlux[eId];
+                maxAdjacentRiverOrder = data.EdgeRiverOrder != null ? data.EdgeRiverOrder[eId] : (byte)3;
+            }
             PlateBoundaryType bt = data.EdgePlateBoundary[eId];
             if (bt != PlateBoundaryType.None && (strongestBoundary == PlateBoundaryType.None || Mathf.Abs(data.EdgeBoundaryStress[eId]) > Mathf.Abs(strongestStress)))
             {
@@ -693,7 +700,15 @@ public class WorldGenRuntimeUI : MonoBehaviour
         if (!string.IsNullOrEmpty(currentLine)) sb.AppendLine($"Ocean Current: {currentLine}");
         sb.AppendLine($"Soil Fertility: <b>{soilLine}</b>");
         sb.AppendLine($"Resource: {depositLine}");
-        sb.AppendLine($"Hydrology: River {(maxAdjacentRiverFlux > 0f ? $"<b><color=#2AA2FF>{maxAdjacentRiverFlux:F1}</color></b>" : "None")}  |  Basin #{data.CellWatershedId[cellId]}");
+        string riverDesc = "None";
+        if (maxAdjacentRiverFlux > 0f)
+        {
+            string tier = maxAdjacentRiverOrder >= 4 ? "Major" : (maxAdjacentRiverOrder == 3 ? "River" : (maxAdjacentRiverOrder == 2 ? "Tributary" : "Creek"));
+            riverDesc = $"<b><color=#2AA2FF>{tier} O{maxAdjacentRiverOrder} ({maxAdjacentRiverFlux:F1})</color></b>";
+        }
+        float wetVal = data.CellWetlandIntensity != null ? data.CellWetlandIntensity[cellId] : 0f;
+        string wetSuffix = wetVal >= 0.35f ? $"  |  Wetland {wetVal:F2}" : "";
+        sb.AppendLine($"Hydrology: {riverDesc}  |  Basin #{data.CellWatershedId[cellId]}{wetSuffix}");
         sb.AppendLine($"Glaciation: Modern {data.CellModernIce[cellId]:F2}  |  Paleo-LGM {data.CellPaleoIce[cellId]:F2}");
         sb.AppendLine($"Volcanism: {data.CellVolcanism[cellId]:F2}  |  Impact Scar: {data.CellImpactIntensity[cellId]:F2}  |  Archipelago: {data.CellArchipelagoDensity[cellId]:F2}");
         sb.AppendLine($"Plate: #{plateId} [{plate.SizeTier}] ({plate.DominantCrust}, {plate.ContinentalCellFraction * 100f:F0}% Cont)");
@@ -857,6 +872,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
             ShowCoastlines = _toggleCoastlines.isOn,
             ShowMicroIslands = _toggleMicroIslands.isOn,
             ShowRivers = _toggleRivers.isOn,
+            ShowMinorRivers = _toggleMinorRivers.isOn,
             ShowStraits = _toggleStraits.isOn,
             ShowPoliticalBorders = _togglePoliticalBorders.isOn,
             ShowMapLabels = _toggleMapLabels.isOn,
@@ -1047,6 +1063,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
         _toggleCoastlines.isOn = wg.OverlayOptions.ShowCoastlines;
         _toggleMicroIslands.isOn = wg.OverlayOptions.ShowMicroIslands;
         _toggleRivers.isOn = wg.OverlayOptions.ShowRivers;
+        _toggleMinorRivers.isOn = wg.OverlayOptions.ShowMinorRivers;
         _toggleStraits.isOn = wg.OverlayOptions.ShowStraits;
         _togglePoliticalBorders.isOn = wg.OverlayOptions.ShowPoliticalBorders;
         _toggleMapLabels.isOn = wg.OverlayOptions.ShowMapLabels;

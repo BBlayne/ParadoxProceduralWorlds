@@ -833,11 +833,10 @@ namespace ProceduralWorldGen.Simulation
             }
             data.NumWatersheds = nextWatershed - 1;
 
-            // 2. Voronoi-Edge Rivers via Priority-Flood on Dual Triangle Vertices!
-            // Rivers flow directly along Voronoi cell boundaries (Paradox grand-strategy native style!)
+            // 2. Voronoi-Edge Rivers with Strahler Stream Orders, Minor Tributary Creeks & Braided River Deltas!
             BuildVoronoiEdgeRivers(data);
 
-            // 3. Riparian Moisture Boost near major rivers & lakes (creates Nile-like fertile corridors!)
+            // 3. Riparian Moisture Boost near major & minor rivers & lakes (creates Nile-like fertile corridors!)
             var riparianBoost = new float[numCells];
             float riverBoostScale = data.MaxRiverFlux > 1f ? 1.0f / (float)Math.Sqrt(data.MaxRiverFlux) : 0f;
 
@@ -846,7 +845,8 @@ namespace ProceduralWorldGen.Simulation
                 float rf = data.EdgeRiverFlux[e];
                 if (rf <= 0f) continue;
                 mesh.GetEdgeCells(e, out int cA, out int cB);
-                float boost = Math.Min(0.38f, (float)Math.Sqrt(rf) * riverBoostScale * 0.55f);
+                float orderWeight = data.EdgeRiverOrder[e] >= 3 ? 0.55f : 0.28f;
+                float boost = Math.Min(0.38f, (float)Math.Sqrt(rf) * riverBoostScale * orderWeight);
                 if (boost > riparianBoost[cA]) riparianBoost[cA] = boost;
                 if (boost > riparianBoost[cB]) riparianBoost[cB] = boost;
             }
@@ -884,8 +884,66 @@ namespace ProceduralWorldGen.Simulation
                 data.CellMoisture[c] = Clamp01(data.CellRainfall[c] + b);
             }
 
+            // 3b. Emergent Floodplain Wetlands, Marshes, Swamps & Coastal River Deltas
+            ComputeFloodplainWetlands(data, riparianBoost);
+
             // 4. Emergent Whittaker-Inspired Biome Classification
             ClassifyBiomes(data);
+        }
+
+        private static void ComputeFloodplainWetlands(WorldMapData data, float[] riparianBoost)
+        {
+            DualMesh.DualMesh mesh = data.Mesh;
+            int numCells = mesh.NumCells;
+            Span<int> neighbors = stackalloc int[64];
+            int wetlandCount = 0;
+
+            for (int c = 0; c < numCells; c++)
+            {
+                if (!data.CellIsLand[c] || data.CellIsLake[c] || data.CellModernIce[c] >= 0.30f)
+                {
+                    data.CellWetlandIntensity[c] = 0f;
+                    continue;
+                }
+
+                float elev = data.CellElevation[c];
+                float baseDelta = data.CellWetlandIntensity[c]; // pre-seeded by braided river deltas
+
+                if (elev > 0.24f && baseDelta <= 0.05f)
+                {
+                    data.CellWetlandIntensity[c] = 0f;
+                    continue;
+                }
+
+                // Measure local terrain flatness (wetlands pool in flat floodplains, lake basins, and low coastal plains)
+                int nCount = mesh.GetCellNeighbors(c, neighbors);
+                int limit = Math.Min(nCount, neighbors.Length);
+                float maxSlope = 0f;
+                bool touchesLake = false;
+                for (int i = 0; i < limit; i++)
+                {
+                    int nb = neighbors[i];
+                    if (data.CellIsLake[nb]) touchesLake = true;
+                    float de = Math.Abs(data.CellElevation[nb] - elev);
+                    if (de > maxSlope) maxSlope = de;
+                }
+
+                float flatness = Clamp01(1.0f - maxSlope / 0.075f);
+                float lowland = Clamp01((0.18f - elev) / 0.17f);
+                float moist = Clamp01((data.CellMoisture[c] - 0.44f) / 0.46f);
+                float rip = Clamp01(riparianBoost[c] / 0.32f);
+                float lakeBonus = touchesLake ? 0.30f : 0f;
+                float coastLagoon = (data.CellCoastDistance[c] == 1 && elev < 0.055f && moist > 0.35f) ? 0.24f : 0f;
+
+                float wetland = baseDelta + flatness * lowland * moist * (rip * 0.68f + lakeBonus + coastLagoon);
+                wetland = Clamp01(wetland);
+                data.CellWetlandIntensity[c] = wetland;
+
+                if (wetland >= 0.56f && elev < 0.18f)
+                    wetlandCount++;
+            }
+
+            data.NumWetlandCells = wetlandCount;
         }
 
         private static void BuildVoronoiEdgeRivers(WorldMapData data)
@@ -894,6 +952,10 @@ namespace ProceduralWorldGen.Simulation
             int numTris = mesh.NumTriangles;
             int numEdges = mesh.NumEdges;
             if (numTris == 0) return;
+
+            Array.Clear(data.EdgeRiverFlux, 0, numEdges);
+            Array.Clear(data.EdgeRiverOrder, 0, numEdges);
+            Array.Clear(data.CellWetlandIntensity, 0, data.NumCells);
 
             // Identify ocean-touching Voronoi vertices (triangles with at least 1 ocean cell)
             var triIsOcean = new bool[numTris];
@@ -980,7 +1042,15 @@ namespace ProceduralWorldGen.Simulation
                 }
             }
 
-            // Accumulate Voronoi-vertex discharge in reverse Priority-Flood order (upstream -> mouth)
+            // Scale major & minor river thresholds cleanly with cell density so 10k, 50k, and 100k maps
+            // have legible zoomed-out major rivers AND rich zoom-in tributary creek networks
+            float densityScale = (float)Math.Sqrt(mesh.NumCells / 10000.0);
+            float rainDial = 0.45f + Clamp01(data.Config.RainfallIntensity) * 0.90f;
+            float majorThreshold = Math.Max(4.5f, (11.5f * densityScale) / rainDial);
+            float midThreshold = Math.Max(2.2f, majorThreshold * 0.48f);
+            float minorThreshold = Math.Max(1.25f, majorThreshold * 0.24f);
+
+            // Accumulate Voronoi-vertex discharge AND true Strahler stream order in upstream -> mouth order
             var triFlux = new float[numTris];
             for (int i = 0; i < orderCount; i++)
             {
@@ -988,18 +1058,43 @@ namespace ProceduralWorldGen.Simulation
                 triFlux[t] = triRain[t];
             }
 
+            var maxInOrder = new byte[numTris];
+            var maxInCount = new byte[numTris];
             var rawEdgeFlux = new float[numEdges];
-            float maxFlux = 0f;
+            var rawEdgeOrder = new byte[numEdges];
+
             for (int i = orderCount - 1; i >= 0; i--)
             {
                 int t = order[i];
                 float f = triFlux[t];
                 int dTri = downTri[t];
                 int dEdge = downEdge[t];
+
+                byte streamOrder = 0;
+                if (f >= minorThreshold)
+                {
+                    if (maxInCount[t] == 0) streamOrder = 1;
+                    else if (maxInCount[t] >= 2) streamOrder = (byte)Math.Min(6, maxInOrder[t] + 1);
+                    else streamOrder = maxInOrder[t];
+
+                    if (dTri >= 0 && !triIsOcean[dTri])
+                    {
+                        if (streamOrder > maxInOrder[dTri])
+                        {
+                            maxInOrder[dTri] = streamOrder;
+                            maxInCount[dTri] = 1;
+                        }
+                        else if (streamOrder == maxInOrder[dTri] && maxInCount[dTri] < 255)
+                        {
+                            maxInCount[dTri]++;
+                        }
+                    }
+                }
+
                 if (dEdge >= 0)
                 {
                     rawEdgeFlux[dEdge] += f;
-                    if (rawEdgeFlux[dEdge] > maxFlux) maxFlux = rawEdgeFlux[dEdge];
+                    if (streamOrder > rawEdgeOrder[dEdge]) rawEdgeOrder[dEdge] = streamOrder;
                 }
                 if (dTri >= 0 && !triIsOcean[dTri])
                 {
@@ -1007,32 +1102,143 @@ namespace ProceduralWorldGen.Simulation
                 }
             }
 
-            // Scale river threshold cleanly with cell density so 10k, 50k, and 100k maps all have legible river networks
-            float densityScale = (float)Math.Sqrt(mesh.NumCells / 10000.0);
-            float rainDial = 0.45f + Clamp01(data.Config.RainfallIntensity) * 0.90f;
-            float riverThreshold = Math.Max(4.5f, (11.5f * densityScale) / rainDial);
-
             int riverEdges = 0;
+            int majorEdges = 0;
+            int minorEdges = 0;
             float visibleMaxFlux = 0f;
+
             for (int e = 0; e < numEdges; e++)
             {
                 float f = rawEdgeFlux[e];
-                if (f < riverThreshold) continue;
+                if (f < minorThreshold) continue;
 
                 // Keep Priority-Flood discharge flowing through lakes to their spillway outlet,
-                // but never draw river channels across a lake interior or smeared along a lake's rim:
+                // but never draw river channels across a lake interior, lake rim, or ocean cell:
                 // inflow & outflow land-land edges still terminate pixel-perfectly on the lake shoreline vertex!
                 mesh.GetEdgeCells(e, out int cA, out int cB);
                 if (data.CellIsLake[cA] || data.CellIsLake[cB] || !data.CellIsLand[cA] || !data.CellIsLand[cB])
                     continue;
 
+                byte ord = rawEdgeOrder[e];
+                if (ord == 0) ord = 1;
+
+                // Harmonize Strahler order with discharge tier so zoom-LOD visibility is always crisp & consistent:
+                // Order 1 = headwater creek, Order 2 = medium tributary, Order 3+ = major river
+                if (f >= majorThreshold * 7.0f) ord = Math.Max(ord, (byte)5);
+                else if (f >= majorThreshold * 2.8f) ord = Math.Max(ord, (byte)4);
+                else if (f >= majorThreshold) ord = Math.Max(ord, (byte)3);
+                else if (f >= midThreshold) ord = (byte)Math.Min(2, Math.Max((int)ord, 2));
+                else ord = 1;
+
                 data.EdgeRiverFlux[e] = f;
+                data.EdgeRiverOrder[e] = ord;
                 if (f > visibleMaxFlux) visibleMaxFlux = f;
                 riverEdges++;
+                if (ord >= 3) majorEdges++;
+                else minorEdges++;
+            }
+
+            // Braided River Deltas: where a major river hits a flat low coast, split 1-2 distributary mouths
+            // and seed lush coastal alluvial delta wetlands!
+            int deltaMouths = 0;
+            float deltaMinFlux = majorThreshold * 1.45f;
+            for (int i = 0; i < orderCount; i++)
+            {
+                int t = order[i];
+                int dTri = downTri[t];
+                if (dTri < 0 || !triIsOcean[dTri]) continue;
+                if (triFlux[t] < deltaMinFlux || triElev[t] >= 0.16f) continue;
+
+                int mainEdge = downEdge[t];
+                if (mainEdge < 0 || data.EdgeRiverFlux[mainEdge] <= 0f) continue;
+
+                // Boost wetland saturation on the flat delta fan cells around the river mouth
+                mesh.GetTriangleCells(t, out int tc0, out int tc1, out int tc2);
+                SeedDeltaWetland(data, tc0, 0.72f);
+                SeedDeltaWetland(data, tc1, 0.72f);
+                SeedDeltaWetland(data, tc2, 0.72f);
+
+                int branchesAdded = 0;
+                int baseHe = t * 3;
+                for (int k = 0; k < 3 && branchesAdded < 2; k++)
+                {
+                    int he = baseHe + k;
+                    int twin = mesh.HalfEdges[he];
+                    if (twin < 0) continue;
+
+                    int nbTri = twin / 3;
+                    if (nbTri == dTri) continue;
+
+                    int eId = mesh.EdgeOfHalfEdge(he);
+                    if (data.EdgeRiverFlux[eId] > 0f) continue;
+
+                    mesh.GetEdgeCells(eId, out int cA, out int cB);
+                    if (!data.CellIsLand[cA] || !data.CellIsLand[cB] || data.CellIsLake[cA] || data.CellIsLake[cB])
+                        continue;
+
+                    // Case A: direct alternate ocean mouth touching vertex t
+                    if (triIsOcean[nbTri])
+                    {
+                        float distFlux = triFlux[t] * 0.38f;
+                        data.EdgeRiverFlux[eId] = distFlux;
+                        data.EdgeRiverOrder[eId] = 3;
+                        riverEdges++;
+                        majorEdges++;
+                        branchesAdded++;
+                        SeedDeltaWetland(data, cA, 0.65f);
+                        SeedDeltaWetland(data, cB, 0.65f);
+                    }
+                    else if (triElev[nbTri] < 0.14f)
+                    {
+                        // Case B: 2-edge braided distributary branching out to a neighboring coastal ocean vertex
+                        int nbBase = nbTri * 3;
+                        for (int j = 0; j < 3; j++)
+                        {
+                            int he2 = nbBase + j;
+                            int twin2 = mesh.HalfEdges[he2];
+                            if (twin2 < 0) continue;
+                            int nbTri2 = twin2 / 3;
+                            if (!triIsOcean[nbTri2] || nbTri2 == dTri) continue;
+
+                            int eId2 = mesh.EdgeOfHalfEdge(he2);
+                            if (data.EdgeRiverFlux[eId2] > 0f) continue;
+                            mesh.GetEdgeCells(eId2, out int dA, out int dB);
+                            if (!data.CellIsLand[dA] || !data.CellIsLand[dB] || data.CellIsLake[dA] || data.CellIsLake[dB])
+                                continue;
+
+                            float distFlux = triFlux[t] * 0.34f;
+                            data.EdgeRiverFlux[eId] = distFlux;
+                            data.EdgeRiverOrder[eId] = 3;
+                            data.EdgeRiverFlux[eId2] = distFlux;
+                            data.EdgeRiverOrder[eId2] = 3;
+                            riverEdges += 2;
+                            majorEdges += 2;
+                            branchesAdded++;
+                            SeedDeltaWetland(data, dA, 0.62f);
+                            SeedDeltaWetland(data, dB, 0.62f);
+                            break;
+                        }
+                    }
+                }
+
+                if (branchesAdded > 0)
+                    deltaMouths++;
             }
 
             data.NumRiverEdges = riverEdges;
+            data.NumMajorRiverEdges = majorEdges;
+            data.NumMinorRiverEdges = minorEdges;
+            data.NumDeltaMouths = deltaMouths;
             data.MaxRiverFlux = visibleMaxFlux;
+        }
+
+        private static void SeedDeltaWetland(WorldMapData data, int cellId, float amount)
+        {
+            if (cellId < 0 || cellId >= data.NumCells) return;
+            if (!data.CellIsLand[cellId] || data.CellIsLake[cellId] || data.CellModernIce[cellId] >= 0.30f) return;
+            if (data.CellElevation[cellId] > 0.18f) return;
+            if (amount > data.CellWetlandIntensity[cellId])
+                data.CellWetlandIntensity[cellId] = amount;
         }
 
         private static void ClassifyBiomes(WorldMapData data)
@@ -1063,6 +1269,10 @@ namespace ProceduralWorldGen.Simulation
                 else if (e >= 0.68f)
                 {
                     data.CellBiomeId[c] = (byte)BiomeType.AlpineMountain;
+                }
+                else if (data.CellWetlandIntensity[c] >= 0.56f && e < 0.18f && t >= 0.22f)
+                {
+                    data.CellBiomeId[c] = (byte)BiomeType.Wetland;
                 }
                 else if (t < 0.25f)
                 {

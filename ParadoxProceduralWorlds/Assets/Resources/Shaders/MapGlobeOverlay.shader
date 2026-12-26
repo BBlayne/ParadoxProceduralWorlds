@@ -4,6 +4,7 @@ Shader "Unlit/MapGlobeOverlay"
     {
         _GlobeUnitsPerPixel ("Globe Units Per Pixel", Float) = 0.02
         _GlobeRadius ("Globe Layer Radius", Float) = 12.03
+        _Zoom01 ("Camera Zoom 0..1", Float) = 0.0
     }
 
     // Native URP 3D Globe Overlay SubShader (tangent-plane constant-pixel extrusion hugging the sphere)
@@ -35,6 +36,7 @@ Shader "Unlit/MapGlobeOverlay"
             CBUFFER_START(UnityPerMaterial)
                 float _GlobeUnitsPerPixel;
                 float _GlobeRadius;
+                float _Zoom01;
             CBUFFER_END
 
             struct Attributes
@@ -65,12 +67,14 @@ Shader "Unlit/MapGlobeOverlay"
                 }
 
                 OUT.positionCS = TransformObjectToHClip(localPos);
-                OUT.color = IN.color;
+                half zoomFade = IN.uv.y <= 0.001 ? 1.0 : saturate((_Zoom01 - IN.uv.y) / 0.16);
+                OUT.color = half4(IN.color.rgb, IN.color.a * zoomFade);
                 return OUT;
             }
 
             half4 frag(Varyings IN) : SV_Target
             {
+                if (IN.color.a < 0.015) discard;
                 return IN.color;
             }
             ENDHLSL

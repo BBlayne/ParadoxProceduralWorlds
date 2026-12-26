@@ -6,6 +6,7 @@ Shader "Unlit/MapVectorOverlay"
         _WorldHeight ("World Height", Float) = 1024
         _MapUnitsPerPixel ("Map Units Per Pixel", Float) = 1.0
         _ClipBounds ("Clip To World Rect", Float) = 1.0
+        _Zoom01 ("Camera Zoom 0..1", Float) = 0.0
     }
 
     // Native URP SubShader (SRP Batcher compatible)
@@ -38,6 +39,7 @@ Shader "Unlit/MapVectorOverlay"
                 float _WorldHeight;
                 float _MapUnitsPerPixel;
                 float _ClipBounds;
+                float _Zoom01;
             CBUFFER_END
 
             struct Attributes
@@ -68,12 +70,14 @@ Shader "Unlit/MapVectorOverlay"
 
                 OUT.positionCS = TransformObjectToHClip(localPos);
                 OUT.mapPos = localPos.xy;
-                OUT.color = IN.color;
+                half zoomFade = IN.uv.y <= 0.001 ? 1.0 : saturate((_Zoom01 - IN.uv.y) / 0.16);
+                OUT.color = half4(IN.color.rgb, IN.color.a * zoomFade);
                 return OUT;
             }
 
             half4 frag(Varyings IN) : SV_Target
             {
+                if (IN.color.a < 0.015) discard;
                 if (_ClipBounds > 0.5 &&
                     (IN.mapPos.x < 0.0 || IN.mapPos.x > _WorldWidth ||
                      IN.mapPos.y < 0.0 || IN.mapPos.y > _WorldHeight))
@@ -112,6 +116,7 @@ Shader "Unlit/MapVectorOverlay"
             float _WorldWidth;
             float _WorldHeight;
             float _MapUnitsPerPixel;
+            float _Zoom01;
 
             struct appdata
             {
@@ -140,12 +145,14 @@ Shader "Unlit/MapVectorOverlay"
 
                 o.pos = UnityObjectToClipPos(localPos);
                 o.mapPos = localPos.xy;
-                o.color = v.color;
+                fixed zoomFade = v.uv.y <= 0.001 ? 1.0 : saturate((_Zoom01 - v.uv.y) / 0.16);
+                o.color = fixed4(v.color.rgb, v.color.a * zoomFade);
                 return o;
             }
 
             fixed4 frag (v2f i) : SV_Target
             {
+                if (i.color.a < 0.015) discard;
                 if (i.mapPos.x < 0.0 || i.mapPos.x > _WorldWidth ||
                     i.mapPos.y < 0.0 || i.mapPos.y > _WorldHeight)
                 {

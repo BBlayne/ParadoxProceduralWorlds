@@ -230,18 +230,30 @@ namespace ProceduralWorldGen.DualMesh.Tests
             Assert.That(data.NumWatersheds, Is.GreaterThan(10), "Expected multiple drainage watersheds.");
             Assert.That(distinctLandBiomes, Is.GreaterThanOrEqualTo(6), "Expected diverse emergent biomes.");
 
-            // Verify no visible river edge ever cuts across a lake interior, lake shore, or ocean cell
+            // Verify no visible river edge ever cuts across a lake interior, lake shore, or ocean cell,
+            // and verify Strahler stream orders (Order 1 creeks, Order 2 tributaries, Order 3+ major rivers) exist
+            int ord1 = 0, ord2 = 0, ord3Plus = 0;
             for (int e = 0; e < data.NumEdges; e++)
             {
                 if (data.EdgeRiverFlux[e] <= 0f) continue;
                 data.Mesh.GetEdgeCells(e, out int cA, out int cB);
                 Assert.That(data.CellIsLand[cA] && data.CellIsLand[cB], Is.True, "River edge must lie between two land cells.");
                 Assert.That(data.CellIsLake[cA] || data.CellIsLake[cB], Is.False, "River edge must not overlap a lake interior or lake rim.");
+                byte ord = data.EdgeRiverOrder[e];
+                Assert.That((int)ord, Is.GreaterThanOrEqualTo(1));
+                if (ord == 1) ord1++;
+                else if (ord == 2) ord2++;
+                else ord3Plus++;
             }
+            Assert.That(ord1, Is.GreaterThan(40), "Expected fine Order-1 headwater creeks for high-zoom LOD.");
+            Assert.That(ord2, Is.GreaterThan(20), "Expected Order-2 minor tributaries for mid-zoom LOD.");
+            Assert.That(ord3Plus, Is.GreaterThan(40), "Expected Order-3+ major rivers visible zoomed out.");
+            Assert.That(data.NumWetlandCells, Is.GreaterThan(5), "Expected emergent floodplain & delta wetlands.");
 
             TestContext.WriteLine(
                 $"[Hydro/Climate/Glac 10k] SubductionEdges={subductionEdges}, Rain=[{minRain:F2}..{maxRain:F2}], " +
-                $"Rivers={data.NumRiverEdges} edges (maxFlux={data.MaxRiverFlux:F1}), Lakes={data.NumLakes}, " +
+                $"Rivers={ord3Plus} major + {ord2} trib + {ord1} creek (maxFlux={data.MaxRiverFlux:F1}), " +
+                $"Deltas={data.NumDeltaMouths}, Wetlands={data.NumWetlandCells}, Lakes={data.NumLakes}, " +
                 $"Watersheds={data.NumWatersheds}, PaleoIce={paleoIceCells}, ModernIce={modernIceCells}, Biomes={distinctLandBiomes}");
         }
 

@@ -44,6 +44,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
     private RectTransform _boundsTarget;
     private Camera _camera;
+    private PlayerController _playerController;
     private double _worldWidth = 2048.0;
     private double _worldHeight = 1024.0;
     private bool _initialized;
@@ -272,6 +273,10 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
         float prevOverlayScale = isGlobe ? _overlayMaterialGlobe.GetFloat("_GlobeUnitsPerPixel") : _overlayMaterial2D.GetFloat("_MapUnitsPerPixel");
         float prevSelectScale = isGlobe ? _selectionMaterialGlobe.GetFloat("_GlobeUnitsPerPixel") : _selectionMaterial2D.GetFloat("_MapUnitsPerPixel");
+        float prevZoom = isGlobe ? _overlayMaterialGlobe.GetFloat("_Zoom01") : _overlayMaterial2D.GetFloat("_Zoom01");
+        // Show major + medium tributaries cleanly on 4K poster exports
+        if (isGlobe) _overlayMaterialGlobe.SetFloat("_Zoom01", Mathf.Max(prevZoom, 0.34f));
+        else _overlayMaterial2D.SetFloat("_Zoom01", 0.34f);
 
         Texture2D tex = null;
         RenderTexture prevActive = RenderTexture.active;
@@ -336,11 +341,13 @@ public class VectorWorldMapRenderer : MonoBehaviour
             {
                 _overlayMaterialGlobe.SetFloat("_GlobeUnitsPerPixel", prevOverlayScale);
                 _selectionMaterialGlobe.SetFloat("_GlobeUnitsPerPixel", prevSelectScale);
+                _overlayMaterialGlobe.SetFloat("_Zoom01", prevZoom);
             }
             else
             {
                 _overlayMaterial2D.SetFloat("_MapUnitsPerPixel", prevOverlayScale);
                 _selectionMaterial2D.SetFloat("_MapUnitsPerPixel", prevSelectScale);
+                _overlayMaterial2D.SetFloat("_Zoom01", prevZoom);
             }
 
             if (tex != null) Destroy(tex);
@@ -383,7 +390,12 @@ public class VectorWorldMapRenderer : MonoBehaviour
             _camera = Camera.main;
         if (_camera == null) return;
 
+        if (_playerController == null)
+            _playerController = _camera.GetComponent<PlayerController>();
+
         SyncTransformToBounds();
+
+        float zoom01 = _playerController != null ? _playerController.NormalizedZoom01 : 0f;
 
         if (ProjectionMode == MapProjectionMode.Globe3D)
         {
@@ -392,6 +404,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
             float globeUnitsPerPixel = (2f * distToSurface * Mathf.Tan(fovRad * 0.5f)) / Mathf.Max(1, Screen.height);
             _overlayMaterialGlobe.SetFloat("_GlobeUnitsPerPixel", globeUnitsPerPixel);
             _selectionMaterialGlobe.SetFloat("_GlobeUnitsPerPixel", globeUnitsPerPixel);
+            _overlayMaterialGlobe.SetFloat("_Zoom01", zoom01);
 
             // Soft headlight angled slightly up-left of camera so whichever side of the globe you inspect stays well-lit
             Vector3 camDir = _camera.transform.position.normalized;
@@ -406,6 +419,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
             _overlayMaterial2D.SetFloat("_MapUnitsPerPixel", mapUnitsPerPixel);
             _selectionMaterial2D.SetFloat("_MapUnitsPerPixel", mapUnitsPerPixel);
+            _overlayMaterial2D.SetFloat("_Zoom01", zoom01);
         }
     }
 
@@ -586,17 +600,24 @@ public class VectorWorldMapRenderer : MonoBehaviour
             }
         }
 
-        // 2. Winding Paradox-style Voronoi-Edge Rivers scaled smoothly by sqrt(discharge flux)
+        // 2. Zoom-LOD Winding Paradox-style Voronoi-Edge Rivers & Tributary Creeks (Strahler Stream Orders!)
         if (options.ShowRivers && data.NumRiverEdges > 0)
         {
             float invSqrtMax = 1.0f / Mathf.Sqrt(Mathf.Max(1f, data.MaxRiverFlux));
-            Color32 riverCase = new Color32(10, 42, 86, 210);
-            Color32 riverCore = WorldMapOverlayRenderer.ColorRiver;
+            Color32 majorCase = new Color32(10, 42, 86, 215);
+            Color32 majorCore = WorldMapOverlayRenderer.ColorRiver;
+            Color32 tribCase = new Color32(14, 54, 102, 165);
+            Color32 tribCore = new Color32(60, 174, 252, 232);
+            Color32 creekCore = new Color32(82, 190, 255, 205);
 
             for (int e = 0; e < mesh.NumEdges; e++)
             {
                 float flux = data.EdgeRiverFlux[e];
                 if (flux <= 0f) continue;
+
+                byte ord = data.EdgeRiverOrder != null ? data.EdgeRiverOrder[e] : (byte)3;
+                if (ord < 3 && !options.ShowMinorRivers) continue;
+
                 if (maskPoles)
                 {
                     mesh.GetEdgeCells(e, out int cA, out int cB);
@@ -609,12 +630,31 @@ public class VectorWorldMapRenderer : MonoBehaviour
                 Point2D a = mesh.TriangleCentroids[tA];
                 Point2D b = mesh.TriangleCentroids[tB];
                 float t = Mathf.Clamp01(Mathf.Sqrt(flux) * invSqrtMax);
-                float widthPx = 1.25f + t * 3.65f;
 
-                AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
-                    ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx + 1.1f, riverCase);
-                AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
-                    ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx, riverCore);
+                if (ord >= 3)
+                {
+                    float widthPx = 1.35f + t * 3.55f;
+                    AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
+                        ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx + 1.05f, majorCase, minZoom: 0f);
+                    AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
+                        ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx, majorCore, minZoom: 0f);
+                }
+                else if (ord == 2)
+                {
+                    // Mid-tier tributaries fade in smoothly via GPU _Zoom01 starting around 14% zoom
+                    float widthPx = 1.05f + t * 1.45f;
+                    AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
+                        ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx + 0.70f, tribCase, minZoom: 0.14f);
+                    AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
+                        ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx, tribCore, minZoom: 0.14f);
+                }
+                else
+                {
+                    // Fine Order-1 headwater creeks fade in smoothly when zoomed into valleys & provinces
+                    float widthPx = 0.85f + t * 0.75f;
+                    AppendProjectedFractalStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b,
+                        ampFraction: 0.14f, subdivisions: 2, pixelWidth: widthPx, creekCore, minZoom: 0.34f);
+                }
             }
         }
 
@@ -1122,7 +1162,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
     private static void AppendProjectedFractalStroke(
         DualMesh mesh, MapProjectionMode mode,
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
-        Point2D a, Point2D b, float ampFraction, int subdivisions, float pixelWidth, Color32 color)
+        Point2D a, Point2D b, float ampFraction, int subdivisions, float pixelWidth, Color32 color, float minZoom = 0f)
     {
         double halfW = mesh.WorldWidth * 0.5;
         bool wrapsX = mesh.IsCylindrical && Math.Abs(a.X - b.X) > halfW;
@@ -1130,7 +1170,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
         if (wrapsX)
         {
             // Keep seam edges straight so both wrap copies match seamlessly
-            AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b, pixelWidth, color);
+            AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, a, b, pixelWidth, color, minZoom: minZoom);
             return;
         }
 
@@ -1156,12 +1196,12 @@ public class VectorWorldMapRenderer : MonoBehaviour
             pts[1] = DisplaceMidpoint(pts[0], pts[2], ampFraction * 0.65f, levelSalt: 2);
             pts[3] = DisplaceMidpoint(pts[2], pts[4], ampFraction * 0.65f, levelSalt: 3);
             for (int i = 0; i < 4; i++)
-                AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, pts[i], pts[i + 1], pixelWidth, color);
+                AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, pts[i], pts[i + 1], pixelWidth, color, minZoom: minZoom);
         }
         else
         {
-            AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, pts[0], pts[2], pixelWidth, color);
-            AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, pts[2], pts[4], pixelWidth, color);
+            AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, pts[0], pts[2], pixelWidth, color, minZoom: minZoom);
+            AppendProjectedStroke(mesh, mode, verts, normals, uvs, cols, tris, pts[2], pts[4], pixelWidth, color, minZoom: minZoom);
         }
     }
 
@@ -1190,7 +1230,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
     private static void AppendProjectedStroke(
         DualMesh mesh, MapProjectionMode mode,
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
-        Point2D a, Point2D b, float pixelWidth, Color32 color, float sphereRadius = GlobeRadius + GlobeOverlayLift)
+        Point2D a, Point2D b, float pixelWidth, Color32 color, float sphereRadius = GlobeRadius + GlobeOverlayLift, float minZoom = 0f)
     {
         double w = mesh.WorldWidth;
         double h = mesh.WorldHeight;
@@ -1202,7 +1242,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
             MapProjection.MapToSphere(b.X, b.Y, w, h, sphereRadius, out double bx, out double by, out double bz);
             Vector3 va = new Vector3((float)ax, (float)ay, (float)az);
             Vector3 vb = new Vector3((float)bx, (float)by, (float)bz);
-            AppendSphereStroke(verts, normals, uvs, cols, tris, va, vb, pixelWidth, color);
+            AppendSphereStroke(verts, normals, uvs, cols, tris, va, vb, pixelWidth, color, minZoom);
             return;
         }
 
@@ -1212,12 +1252,12 @@ public class VectorWorldMapRenderer : MonoBehaviour
             {
                 Point2D bNearA = a.X < b.X ? new Point2D(b.X - w, b.Y) : new Point2D(b.X + w, b.Y);
                 Point2D aNearB = b.X < a.X ? new Point2D(a.X - w, a.Y) : new Point2D(a.X + w, a.Y);
-                AppendScreenStroke2D(verts, normals, uvs, cols, tris, a, bNearA, pixelWidth, color);
-                AppendScreenStroke2D(verts, normals, uvs, cols, tris, aNearB, b, pixelWidth, color);
+                AppendScreenStroke2D(verts, normals, uvs, cols, tris, a, bNearA, pixelWidth, color, minZoom);
+                AppendScreenStroke2D(verts, normals, uvs, cols, tris, aNearB, b, pixelWidth, color, minZoom);
             }
             else
             {
-                AppendScreenStroke2D(verts, normals, uvs, cols, tris, a, b, pixelWidth, color);
+                AppendScreenStroke2D(verts, normals, uvs, cols, tris, a, b, pixelWidth, color, minZoom);
             }
             return;
         }
@@ -1228,12 +1268,12 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
         Point2D pa = MapProjection.Forward2D(Math.Max(0.0, Math.Min(w, a.X)), a.Y, w, h, mode);
         Point2D pb = MapProjection.Forward2D(Math.Max(0.0, Math.Min(w, b.X)), b.Y, w, h, mode);
-        AppendScreenStroke2D(verts, normals, uvs, cols, tris, pa, pb, pixelWidth, color);
+        AppendScreenStroke2D(verts, normals, uvs, cols, tris, pa, pb, pixelWidth, color, minZoom);
     }
 
     private static void AppendSphereStroke(
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
-        Vector3 va, Vector3 vb, float pixelWidth, Color32 color)
+        Vector3 va, Vector3 vb, float pixelWidth, Color32 color, float minZoom = 0f)
     {
         Vector3 diff = vb - va;
         if (diff.sqrMagnitude < 1e-8f) return;
@@ -1243,7 +1283,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
         if (side.sqrMagnitude < 1e-6f) return;
         side = side.normalized * (pixelWidth * 0.5f);
 
-        Vector2 mode = new Vector2(1f, 0f);
+        Vector2 mode = new Vector2(1f, minZoom);
         int idx = verts.Count;
         verts.Add(va); normals.Add(side); uvs.Add(mode); cols.Add(color);
         verts.Add(va); normals.Add(-side); uvs.Add(mode); cols.Add(color);
@@ -1543,7 +1583,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
     private static void AppendScreenStroke2D(
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<Color32> cols, List<int> tris,
-        Point2D a, Point2D b, float pixelWidth, Color32 color)
+        Point2D a, Point2D b, float pixelWidth, Color32 color, float minZoom = 0f)
     {
         float dx = (float)(b.X - a.X);
         float dy = (float)(b.Y - a.Y);
@@ -1556,7 +1596,7 @@ public class VectorWorldMapRenderer : MonoBehaviour
 
         Vector3 va = new Vector3((float)a.X, (float)a.Y, 0f);
         Vector3 vb = new Vector3((float)b.X, (float)b.Y, 0f);
-        Vector2 mode = new Vector2(1f, 0f);
+        Vector2 mode = new Vector2(1f, minZoom);
 
         int idx = verts.Count;
         verts.Add(va); normals.Add(nPos); uvs.Add(mode); cols.Add(color);
