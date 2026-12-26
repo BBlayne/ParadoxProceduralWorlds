@@ -27,10 +27,10 @@ public class RegionalMapPreviewController : MonoBehaviour
 
     // Live Runevision erosion & lighting controls
     public float ErosionStrength { get; private set; } = 0.58f;
-    public float GullyScale { get; private set; } = 11.0f;
+    public float GullyScale { get; private set; } = 10.0f;
     public float ErosionDetail { get; private set; } = 1.25f;
-    public float RidgeRounding { get; private set; } = 0.25f;
-    public float HeightScale { get; private set; } = 2.3f;
+    public float RidgeRounding { get; private set; } = 0.22f;
+    public float HeightScale { get; private set; } = 3.4f;
     public float SunAzimuthDeg { get; private set; } = 42f;
 
     private GameObject _terrainRoot;
@@ -161,7 +161,7 @@ public class RegionalMapPreviewController : MonoBehaviour
         GullyScale = Mathf.Clamp(gullyScale, 3f, 32f);
         ErosionDetail = Mathf.Clamp(erosionDetail, 0.2f, 3.0f);
         RidgeRounding = Mathf.Clamp01(ridgeRounding);
-        HeightScale = Mathf.Clamp(heightScale, 0.2f, 6.0f);
+        HeightScale = Mathf.Clamp(heightScale, 0.2f, 8.0f);
         SunAzimuthDeg = sunAzimuthDeg;
         ApplyMaterialProperties();
     }

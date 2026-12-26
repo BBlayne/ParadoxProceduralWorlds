@@ -763,7 +763,7 @@ public class WorldGenRuntimeUI : MonoBehaviour
             val => { _regErosionValText.text = $"{Mathf.RoundToInt(val)}%"; PushRegionalErosionParams(); });
 
         (_regGullyScaleSlider, _regGullyScaleValText) = CreateLabeledSlider(
-            _regionalPanel.transform, "Gully Scale", 3f, 28f, 11f, wholeNumbers: true,
+            _regionalPanel.transform, "Gully Scale", 3f, 28f, 10f, wholeNumbers: true,
             val => { _regGullyScaleValText.text = $"{Mathf.RoundToInt(val)}"; PushRegionalErosionParams(); });
 
         (_regDetailSlider, _regDetailValText) = CreateLabeledSlider(
@@ -771,11 +771,11 @@ public class WorldGenRuntimeUI : MonoBehaviour
             val => { _regDetailValText.text = $"{val / 100f:F2}"; PushRegionalErosionParams(); });
 
         (_regRoundingSlider, _regRoundingValText) = CreateLabeledSlider(
-            _regionalPanel.transform, "Ridge Rounding", 0f, 100f, 25f, wholeNumbers: true,
+            _regionalPanel.transform, "Ridge Rounding", 0f, 100f, 22f, wholeNumbers: true,
             val => { _regRoundingValText.text = $"{Mathf.RoundToInt(val)}%"; PushRegionalErosionParams(); });
 
         (_regHeightSlider, _regHeightValText) = CreateLabeledSlider(
-            _regionalPanel.transform, "Vertical Exaggeration", 40f, 480f, 230f, wholeNumbers: true,
+            _regionalPanel.transform, "Vertical Exaggeration", 50f, 700f, 340f, wholeNumbers: true,
             val => { _regHeightValText.text = $"{val / 100f:F1}x"; PushRegionalErosionParams(); });
 
         (_regSunSlider, _regSunValText) = CreateLabeledSlider(
