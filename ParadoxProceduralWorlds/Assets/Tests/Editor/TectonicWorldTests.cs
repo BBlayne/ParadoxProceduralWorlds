@@ -230,6 +230,15 @@ namespace ProceduralWorldGen.DualMesh.Tests
             Assert.That(data.NumWatersheds, Is.GreaterThan(10), "Expected multiple drainage watersheds.");
             Assert.That(distinctLandBiomes, Is.GreaterThanOrEqualTo(6), "Expected diverse emergent biomes.");
 
+            // Verify no visible river edge ever cuts across a lake interior, lake shore, or ocean cell
+            for (int e = 0; e < data.NumEdges; e++)
+            {
+                if (data.EdgeRiverFlux[e] <= 0f) continue;
+                data.Mesh.GetEdgeCells(e, out int cA, out int cB);
+                Assert.That(data.CellIsLand[cA] && data.CellIsLand[cB], Is.True, "River edge must lie between two land cells.");
+                Assert.That(data.CellIsLake[cA] || data.CellIsLake[cB], Is.False, "River edge must not overlap a lake interior or lake rim.");
+            }
+
             TestContext.WriteLine(
                 $"[Hydro/Climate/Glac 10k] SubductionEdges={subductionEdges}, Rain=[{minRain:F2}..{maxRain:F2}], " +
                 $"Rivers={data.NumRiverEdges} edges (maxFlux={data.MaxRiverFlux:F1}), Lakes={data.NumLakes}, " +

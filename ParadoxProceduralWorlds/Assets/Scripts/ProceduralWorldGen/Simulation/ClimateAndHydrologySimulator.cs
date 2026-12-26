@@ -1013,18 +1013,26 @@ namespace ProceduralWorldGen.Simulation
             float riverThreshold = Math.Max(4.5f, (11.5f * densityScale) / rainDial);
 
             int riverEdges = 0;
+            float visibleMaxFlux = 0f;
             for (int e = 0; e < numEdges; e++)
             {
                 float f = rawEdgeFlux[e];
-                if (f >= riverThreshold)
-                {
-                    data.EdgeRiverFlux[e] = f;
-                    riverEdges++;
-                }
+                if (f < riverThreshold) continue;
+
+                // Keep Priority-Flood discharge flowing through lakes to their spillway outlet,
+                // but never draw river channels across a lake interior or smeared along a lake's rim:
+                // inflow & outflow land-land edges still terminate pixel-perfectly on the lake shoreline vertex!
+                mesh.GetEdgeCells(e, out int cA, out int cB);
+                if (data.CellIsLake[cA] || data.CellIsLake[cB] || !data.CellIsLand[cA] || !data.CellIsLand[cB])
+                    continue;
+
+                data.EdgeRiverFlux[e] = f;
+                if (f > visibleMaxFlux) visibleMaxFlux = f;
+                riverEdges++;
             }
 
             data.NumRiverEdges = riverEdges;
-            data.MaxRiverFlux = maxFlux;
+            data.MaxRiverFlux = visibleMaxFlux;
         }
 
         private static void ClassifyBiomes(WorldMapData data)
